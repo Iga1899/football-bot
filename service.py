@@ -207,6 +207,11 @@ def text_leagues(current: str) -> str:
 
 
 def text_predict(league: str, home_q: str, away_q: str) -> str:
+    return predict(league, home_q, away_q)[0]
+
+
+def predict(league: str, home_q: str, away_q: str) -> tuple[str, str, str, str]:
+    """Прогноз: (текст, лига, хозяева, гости)."""
     league, (home, away) = find_league([home_q, away_q], league)
     model, df = get(league)
     if home == away:
@@ -217,19 +222,26 @@ def text_predict(league: str, home_q: str, away_q: str) -> str:
         row = fx[(fx["home"] == home) & (fx["away"] == away)]
         if not row.empty:
             odds = row.iloc[0][["oh", "od", "oa", "oo", "ou"]].to_dict()
-    return (f"🏆 {data.LEAGUES[league]['name']}\n" +
+    text = (f"🏆 {data.LEAGUES[league]['name']}\n" +
             format_prediction(model.predict(home, away), df, model, odds))
+    return text, league, home, away
 
 
 def text_matches(league: str, days: int = 7, only_value: bool = False) -> str:
+    return matches(league, days, only_value)[0]
+
+
+def matches(league: str, days: int = 7, only_value: bool = False) -> tuple[str, list[tuple[str, str]]]:
+    """Ближайшие матчи: (текст, список пар (хозяева, гости) для кнопок)."""
     model, df = get(league)
     fx = data.load_fixtures(league, days=days)
     name = data.LEAGUES[league]["name"]
     if fx.empty:
         return (f"{name}: ближайших матчей с линией на {days} дн. не найдено.\n"
-                "Можно спросить прогноз вручную: /predict Команда1 - Команда2")
+                "Можно спросить прогноз вручную: напишите «Команда1 - Команда2»"), []
     out = [f"<b>{name}</b> — {'value-ставки' if only_value else 'ближайшие матчи'}"]
     shown = 0
+    pairs: list[tuple[str, str]] = []
     for r in fx.itertuples():
         if r.home not in model.attack or r.away not in model.attack:
             continue
@@ -239,6 +251,7 @@ def text_matches(league: str, days: int = 7, only_value: bool = False) -> str:
         if only_value and not any(v.startswith("✅") for v in vals):
             continue
         shown += 1
+        pairs.append((r.home, r.away))
         t = f" {r.time}" if r.time and r.time != "nan" else ""
         block = [
             f"\n📅 {WEEKDAYS[r.date.weekday()]} {r.date:%d.%m}{t}  <b>{escape(r.home)} — {escape(r.away)}</b>",
@@ -250,7 +263,7 @@ def text_matches(league: str, days: int = 7, only_value: bool = False) -> str:
         out += block
     if only_value and not shown:
         out.append(f"\nНа ближайшие {days} дн. перевеса ≥{config.VALUE_EDGE * 100:.0f}% не найдено.")
-    return "\n".join(out)
+    return "\n".join(out), pairs
 
 
 def text_team(league: str, query: str) -> str:
@@ -284,6 +297,13 @@ def text_team(league: str, query: str) -> str:
         lines.append(f"Удары в створ за матч: {sot_for:.1f} / пропускает {sot_ag:.1f}")
     lines += ["", "Последние матчи:"] + _form(df, team, 6)
     return "\n".join(lines)
+
+
+def rating_teams(league: str) -> list[str]:
+    """Команды текущего сезона в порядке рейтинга (для кнопок)."""
+    model, df = get(league)
+    cur = set(_current_teams(model, df))
+    return [t for t in model.rating()["team"] if t in cur]
 
 
 def text_rating(league: str) -> str:
