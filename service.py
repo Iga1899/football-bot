@@ -306,7 +306,8 @@ def text_team(league: str, query: str) -> str:
     pos = rating.index[rating["team"] == team]
     row = model.rating().set_index("team").loc[team]
 
-    season_start = df["date"].max() - pd.Timedelta(days=300)
+    last = df["date"].max()
+    season_start = pd.Timestamp(last.year if last.month >= 7 else last.year - 1, 7, 1)
     season = df[df["date"] >= season_start]
     hm = season[season["home"] == team]
     aw = season[season["away"] == team]
