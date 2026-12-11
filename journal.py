@@ -1,6 +1,10 @@
 """Дневник сигналов: бот записывает свои value-сигналы, сам проверяет результаты и считает прибыль.
 
 Ставка в дневнике всегда условная — 1 единица по коэффициенту на момент первого сигнала.
+
+Закрытие линии (CLV): бот запоминает последний коэффициент перед матчем (а для топ-лиг берёт
+коэффициент закрытия из football-data.co.uk) и сравнивает с коэффициентом сигнала. Если линия
+после сигналов в среднем падает — рынок «соглашается» с ботом: это самый быстрый признак перевеса.
 """
 from __future__ import annotations
 
@@ -44,7 +48,22 @@ def _db() -> sqlite3.Connection:
     );
     CREATE TABLE IF NOT EXISTS chats (chat_id INTEGER PRIMARY KEY, created TEXT);
     """)
+    cols = {r[1] for r in c.execute("PRAGMA table_info(signals)")}
+    for col in ("last_odds", "close_odds"):  # добавлены позже — дописываем в старую базу
+        if col not in cols:
+            c.execute(f"ALTER TABLE signals ADD COLUMN {col} REAL")
     return c
+
+
+# какой колонке коэффициентов соответствует исход
+PICK_COL = {pick: col for _, outcomes in value.MARKETS for pick, _, col in outcomes}
+
+
+def _valid(o) -> bool:
+    try:
+        return o is not None and o == o and float(o) > 1.0
+    except (TypeError, ValueError):
+        return False
 
 
 # ---------- подписчики на отчёт ----------
@@ -76,18 +95,24 @@ def scan(days: int = 3) -> int:
                 log.warning("Дневник: пропускаю %s: %s", league, exc)
                 continue
             for r in fx.itertuples():
+                odds = {"oh": r.oh, "od": r.od, "oa": r.oa, "oo": r.oo, "ou": r.ou}
+                # обновим «последний коэффициент» у уже записанных сигналов на этот матч
+                for pick, col in PICK_COL.items():
+                    if _valid(odds[col]):
+                        c.execute("UPDATE signals SET last_odds=? WHERE status='pending' AND league=? AND "
+                                  "kickoff=? AND home=? AND away=? AND pick=?",
+                                  (float(odds[col]), league, r.date.strftime("%Y-%m-%d"), r.home, r.away, pick))
                 if r.home not in model.attack or r.away not in model.attack:
                     continue
                 p = model.predict(r.home, r.away)
-                odds = {"oh": r.oh, "od": r.od, "oa": r.oa, "oo": r.oo, "ou": r.ou}
                 for s in value.signals(p, odds):
                     if s["kind"] != "value":
                         continue
                     cur = c.execute(
                         "INSERT OR IGNORE INTO signals (created, league, kickoff, home, away, market, pick, "
-                        "odds, p, p_model, p_market, edge) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                        "odds, p, p_model, p_market, edge, last_odds) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (now, league, r.date.strftime("%Y-%m-%d"), r.home, r.away, s["market"], s["pick"],
-                         s["odds"], s["p"], s["p_model"], s["p_market"], s["edge"]))
+                         s["odds"], s["p"], s["p_model"], s["p_market"], s["edge"], s["odds"]))
                     new += cur.rowcount
     if new:
         log.info("Дневник: записано новых сигналов: %d", new)
@@ -125,8 +150,10 @@ def settle() -> int:
             if not m.empty:
                 hg, ag = int(m.iloc[0]["hg"]), int(m.iloc[0]["ag"])
                 won = _won(s["pick"], hg, ag)
-                c.execute("UPDATE signals SET status=?, score=?, profit=? WHERE id=?",
-                          ("won" if won else "lost", f"{hg}:{ag}", s["odds"] - 1 if won else -1.0, s["id"]))
+                close = m.iloc[0].get(PICK_COL[s["pick"]])  # коэффициент закрытия (есть у топ-лиг)
+                close = float(close) if _valid(close) else s["last_odds"]
+                c.execute("UPDATE signals SET status=?, score=?, profit=?, close_odds=? WHERE id=?",
+                          ("won" if won else "lost", f"{hg}:{ag}", s["odds"] - 1 if won else -1.0, close, s["id"]))
                 done += 1
             elif ko < pd.Timestamp(today) - pd.Timedelta(days=7):  # матч перенесли / нет данных
                 c.execute("UPDATE signals SET status='void', profit=0 WHERE id=?", (s["id"],))
@@ -149,6 +176,30 @@ def _summary(rows) -> str:
             f"{sign} {profit:+.2f} ед., ROI {profit / n * 100:+.1f}%")
 
 
+def _clv_lines(rows) -> list[str]:
+    """Сравнение коэффициента сигнала с закрытием линии."""
+    pairs = [(r["odds"], r["close_odds"]) for r in rows if _valid(r["close_odds"])]
+    if not pairs:
+        return []
+    n = len(pairs)
+    clv = [o / cl - 1 for o, cl in pairs]
+    avg = sum(clv) / n
+    beat = sum(x > 0.001 for x in clv)
+    lines = ["", "<b>📉 Закрытие линии</b> (коэффициент сигнала против коэффициента перед матчем):",
+             f"{n} сигн., в среднем {avg * 100:+.1f}%, лучше закрытия — {beat} из {n} ({beat / n * 100:.0f}%)"]
+    if n < 30:
+        lines.append(f"<i>Пока мало данных: вывод можно делать после ~30 сигналов (сейчас {n}).</i>")
+    elif avg > 0.01:
+        lines.append("🟢 Линия после сигналов в среднем падает — рынок движется в сторону бота. "
+                     "Это главный признак настоящего перевеса.")
+    elif avg < -0.01:
+        lines.append("🔴 Линия после сигналов в среднем растёт — рынок не согласен с ботом. "
+                     "Скорее всего, перевеса нет, даже если пока везёт.")
+    else:
+        lines.append("⚪ Около нуля: бот берёт примерно ту же цену, что и рынок к матчу — перевеса не видно.")
+    return lines
+
+
 def report(days: int = 7) -> str:
     since = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d")
     with closing(_db()) as c:
@@ -169,17 +220,22 @@ def report(days: int = 7) -> str:
         sub = [r for r in closed if r["market"] == market]
         if sub:
             lines.append(f"  • {market}: {_summary(sub)}")
+    lines += _clv_lines(closed)
     if week:
         lines += ["", "<b>Результаты за неделю:</b>"]
         for r in sorted(week, key=lambda r: r["kickoff"])[-25:]:
             mark = "✅" if r["status"] == "won" else "❌"
             lines.append(f"{mark} {r['kickoff'][8:10]}.{r['kickoff'][5:7]} {escape(r['home'])} — "
-                         f"{escape(r['away'])} {r['score']}: {r['pick']} @ {r['odds']:.2f} "
-                         f"({r['profit']:+.2f})")
+                         f"{escape(r['away'])} {r['score']}: {r['pick']} @ {r['odds']:.2f}"
+                         + (f" → {r['close_odds']:.2f}" if _valid(r["close_odds"]) else "")
+                         + f" ({r['profit']:+.2f})")
     if pending:
         lines += ["", f"<b>Ждут результата ({len(pending)}):</b>"]
         for r in pending[:15]:
             lines.append(f"⏳ {r['kickoff'][8:10]}.{r['kickoff'][5:7]} {escape(r['home'])} — "
-                         f"{escape(r['away'])}: {r['pick']} @ {r['odds']:.2f}")
-    lines += ["", "<i>Чтобы выводы были надёжными, нужно хотя бы 100–200 закрытых сигналов.</i>"]
+                         f"{escape(r['away'])}: {r['pick']} @ {r['odds']:.2f}"
+                         + (f" → сейчас {r['last_odds']:.2f}"
+                            if _valid(r["last_odds"]) and abs(r["last_odds"] - r["odds"]) > 0.005 else ""))
+    lines += ["", "<i>По прибыли надёжный вывод — после 100–200 сигналов; по закрытию линии — после ~30. "
+              "Стрелка «2.10 → 1.95» значит: коэффициент к матчу упал, бот взял цену лучше рынка.</i>"]
     return "\n".join(lines)
