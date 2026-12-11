@@ -40,6 +40,9 @@ class ApiError(Exception):
     pass
 
 
+PLAN_MSG = "травмы и личные встречи текущего сезона доступны только на платном тарифе API-Football"
+
+
 def enabled() -> bool:
     return bool(config.API_FOOTBALL_KEY)
 
@@ -77,8 +80,9 @@ def _explain(errors) -> str:
     text = json.dumps(errors, ensure_ascii=False) if not isinstance(errors, str) else errors
     low = text.lower()
     if "plan" in low or "season" in low:
-        return ("бесплатный тариф API-Football не даёт данные этого сезона "
-                f"(ответ сервиса: {text[:200]})")
+        years = re.findall(r"20\d\d", text)
+        span = f" (доступны только сезоны {years[0]}–{years[-1]})" if len(years) >= 2 else ""
+        return f"{PLAN_MSG}{span}"
     if "token" in low or "key" in low:
         return "API-Football не принял ключ — проверьте API_FOOTBALL_KEY в .env"
     if "limit" in low or "request" in low:
@@ -95,7 +99,11 @@ def call(endpoint: str, params: dict, ttl_hours: float) -> list:
         cached = None
         if path.exists():
             cached = json.loads(path.read_text())
-            if time.time() - cached["ts"] < ttl_hours * 3600:
+            if "error" in cached:
+                if time.time() - cached["ts"] < 24 * 3600:
+                    raise ApiError(cached["error"])
+                cached = None
+            elif time.time() - cached["ts"] < ttl_hours * 3600:
                 return cached["response"]
         if not enabled():
             raise ApiError("не задан ключ API_FOOTBALL_KEY")
@@ -116,7 +124,10 @@ def call(endpoint: str, params: dict, ttl_hours: float) -> list:
             raise ApiError(f"API-Football недоступен: {exc}") from exc
         errors = j.get("errors")
         if errors:
-            raise ApiError(_explain(errors))
+            msg = _explain(errors)
+            if msg.startswith(PLAN_MSG):  # запоминаем отказ тарифа на сутки, чтобы не тратить лимит
+                path.write_text(json.dumps({"ts": time.time(), "error": msg}, ensure_ascii=False))
+            raise ApiError(msg)
         resp = j.get("response", [])
         path.write_text(json.dumps({"ts": time.time(), "response": resp}, ensure_ascii=False))
         log.info("API-Football %s %s (запросов сегодня: %d)", endpoint, params, usage_today())
