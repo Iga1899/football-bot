@@ -245,7 +245,13 @@ async def do_team(update, league, query):
 
 async def do_backtest(update, league):
     await send(update, f"Считаю бэктест ({data.LEAGUES[league]['name']}), это может занять до минуты…")
-    await run_job(update, service.text_backtest, league)
+    await run_job(update, service.text_backtest, league,
+                  keyboard=lambda r: InlineKeyboardMarkup([[InlineKeyboardButton(
+                      "⚙️ Сводка по всем лигам", callback_data=cb("tu"))]]))
+
+
+async def do_tuning(update):
+    await run_job(update, tuning.summary)
 
 
 async def predict_from_text(update, league: str, text: str) -> bool:
@@ -418,6 +424,8 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
         except Exception:  # noqa: BLE001 — сообщение могло не измениться
             pass
         await do_matches(update, key, False)
+    elif kind == "tu":
+        await do_tuning(update)
     elif kind == "lgmenu":
         await do_league_menu(update, context)
     elif kind in ("m", "v") and len(parts) == 2:
@@ -462,6 +470,7 @@ def main() -> None:
     app.add_handler(CommandHandler("teams", cmd_teams))
     app.add_handler(CommandHandler("backtest", cmd_backtest))
     app.add_handler(CommandHandler("journal", cmd_journal))
+    app.add_handler(CommandHandler("tuning", restricted(lambda u, c: do_tuning(u))))
     app.add_handler(CallbackQueryHandler(on_button))
 
     jq = app.job_queue

@@ -48,7 +48,10 @@ def tune(league: str, df=None) -> dict:
     if df is None:
         df = data.load_results(league)
     r = backtest.run(df, w=weight(league))
-    entry = {"updated": time.time(), "matches": r["matches"]}
+    entry = {"updated": time.time(), "matches": r["matches"], "model_ll": r["model_ll"],
+             "market_ll": r["market_ll"], "best_ll": r["best_w"][0] if r.get("best_w") else None,
+             "roi_1x2": r["x2"]["roi"], "bets_1x2": r["x2"]["bets"],
+             "roi_ou": r["ou"]["roi"], "bets_ou": r["ou"]["bets"]}
     if r["matches"] >= MIN_MATCHES:
         if r.get("best_w"):
             entry["w"] = min(MAX_W, r["best_w"][1])
@@ -71,7 +74,8 @@ def tune_stale() -> int:
     for league, info in data.LEAGUES.items():
         if info["type"] != "main":
             continue
-        if time.time() - get(league).get("updated", 0) < STALE_DAYS * 86400:
+        cur = get(league)
+        if time.time() - cur.get("updated", 0) < STALE_DAYS * 86400 and "model_ll" in cur:
             continue
         try:
             tune(league)
@@ -79,3 +83,37 @@ def tune_stale() -> int:
         except Exception as exc:  # noqa: BLE001 — одна лига не должна ломать остальные
             log.warning("Настройка %s не удалась: %s", league, exc)
     return done
+
+
+def summary() -> str:
+    """Сводка настроек по всем лигам (для бота)."""
+    import data
+    from html import escape
+    rows = []
+    for league, info in data.LEAGUES.items():
+        if info["type"] != "main":
+            continue
+        e = get(league)
+        name = info.get("short", info["name"].split(" — ")[-1])
+        if "model_ll" not in e:
+            rows.append(f"⏳ <b>{escape(name)}</b>: ещё не посчитано")
+            continue
+        w = e.get("w", config.MODEL_WEIGHT)
+        gap, gain = "", 0.0
+        if e.get("market_ll") and e.get("best_ll"):
+            gain = (e["market_ll"] - e["best_ll"]) * 1000
+            gap = f", выигрыш у рынка {gain:.1f}"
+        mark = "⚪" if w == 0 else "🟢" if gain >= 2 else "🟡"
+        bets = []
+        if e.get("bets_1x2"):
+            bets.append(f"1X2 {e['bets_1x2']} ст., ROI {e['roi_1x2'] * 100:+.0f}%")
+        if e.get("bets_ou"):
+            bets.append(f"ТБ/ТМ {e['bets_ou']} ст., ROI {e['roi_ou'] * 100:+.0f}%")
+        rows.append(f"{mark} <b>{escape(name)}</b>: вес модели {w:.0%}, удары {e.get('shots', 0):.0%}{gap}"
+                    + (f"\n     {'; '.join(bets)}" if bets else ""))
+    return "\n".join([
+        "<b>⚙️ Настройки по лигам</b> (по бэктесту, пересчёт раз в неделю)",
+        "<i>🟢 модель заметно помогает (выигрыш ≥ 2) · 🟡 чуть-чуть · ⚪ не лучше рынка — сигналов не будет.\n"
+        "«Выигрыш у рынка» — насколько смесь точнее одних коэффициентов (log loss × 1000; больше — лучше).</i>",
+        "", *rows,
+        "", "<i>ROI — на исторических коэффициентах закрытия; это проверка, а не обещание прибыли.</i>"])
