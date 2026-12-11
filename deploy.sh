@@ -12,6 +12,8 @@
 #   - включает автообновление: каждые 5 минут проверяет GitHub и, если есть новая версия,
 #     обновляет код и перезапускает бота.
 set -euo pipefail
+# при запуске через "su -c" путь к системным командам (useradd и т.п.) может не быть задан
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 
 REPO="${REPO:-https://github.com/Iga1899/football-bot.git}"
 BRANCH="${BRANCH:-main}"
@@ -101,6 +103,7 @@ UNIT
 
 cat > /usr/local/bin/$SERVICE-update <<'UPD'
 #!/usr/bin/env bash
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 # Проверяет GitHub и обновляет бота, если появилась новая версия.
 set -euo pipefail
 APP=/opt/football-bot
