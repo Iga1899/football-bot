@@ -76,6 +76,17 @@ CONF
 else
   echo "Токен уже сохранён (изменить: sudo nano $APP/.env, затем sudo systemctl restart $SERVICE)"
 fi
+if ! grep -qE '^API_FOOTBALL_KEY=.+' "$APP/.env" 2>/dev/null; then
+  echo
+  echo "Ключ API-Football (травмы, личные встречи, Украинская Премьер-лига) — необязательно."
+  read -rp "Вставьте ключ или просто нажмите Enter, чтобы пропустить: " APIKEY </dev/tty || true
+  APIKEY="$(printf '%s' "${APIKEY:-}" | tr -d '[:space:]')"
+  if [ -n "$APIKEY" ]; then
+    sed -i '/^API_FOOTBALL_KEY=/d' "$APP/.env"
+    echo "API_FOOTBALL_KEY=$APIKEY" >> "$APP/.env"
+    echo "Ключ API-Football сохранён."
+  fi
+fi
 mkdir -p "$APP/data"
 chown -R root:root "$APP"
 chown -R "$BOT_USER": "$APP/data"

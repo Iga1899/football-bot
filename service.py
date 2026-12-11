@@ -160,6 +160,17 @@ def guess_pair(text: str, league: str) -> tuple[str, str] | None:
     return None
 
 
+def stale_note(df: pd.DataFrame) -> str:
+    """Предупреждение, если последний сыгранный матч в базе слишком старый."""
+    last = df["date"].max()
+    today = pd.Timestamp.now().normalize()
+    # летом (июнь-июль) межсезонье — старые данные нормальны
+    if today - last > pd.Timedelta(days=45) and today.month not in (6, 7):
+        return (f"⚠️ Последний матч в базе: {last:%d.%m.%Y} — данные устарели, прогноз неточен. "
+                "Для лиг из API-Football: возможно, бесплатный тариф не даёт текущий сезон.\n")
+    return ""
+
+
 def pct(p: float) -> str:
     return f"{p * 100:.0f}%"
 
@@ -238,15 +249,54 @@ def predict(league: str, home_q: str, away_q: str) -> tuple[str, str, str, str]:
     model, df = get(league)
     if home == away:
         raise UserError("Это одна и та же команда.")
-    odds = None
+    odds, kickoff = None, None
     fx = data.load_fixtures(league, days=14)
     if not fx.empty:
         row = fx[(fx["home"] == home) & (fx["away"] == away)]
         if not row.empty:
             odds = row.iloc[0][["oh", "od", "oa", "oo", "ou"]].to_dict()
-    text = (f"🏆 {data.LEAGUES[league]['name']}\n" +
+            kickoff = row.iloc[0]["date"]
+    text = (f"🏆 {data.LEAGUES[league]['name']}\n" + stale_note(df) +
             format_prediction(model.predict(home, away), df, model, odds))
+    if kickoff is not None:
+        text += _api_block(league, kickoff, home, away)
     return text, league, home, away
+
+
+_INJ_TYPE = {"Missing Fixture": "не сыграет", "Questionable": "под вопросом"}
+_INJ_REASON = {"Suspended": "дисквалификация", "Red Card": "красная карточка", "Yellow Cards": "перебор жёлтых",
+               "Knee Injury": "колено", "Hamstring Injury": "задняя поверхность бедра", "Ankle Injury": "голеностоп",
+               "Muscle Injury": "мышцы", "Injury": "травма", "Illness": "болезнь", "Groin Injury": "пах",
+               "Calf Injury": "икра", "Foot Injury": "стопа", "Back Injury": "спина", "Thigh Injury": "бедро"}
+
+
+def _api_block(league: str, kickoff, home: str, away: str) -> str:
+    """Травмы/дисквалификации и личные встречи из API-Football (если есть ключ)."""
+    import apifootball
+    if not apifootball.enabled() or league not in apifootball.LEAGUE_IDS:
+        return ""
+    try:
+        f = apifootball.find_fixture(league, kickoff.date(), home, away)
+        if not f:
+            return "\n\nℹ️ API-Football: матч не найден"
+        lines = ["", "<b>🚑 Не сыграют / под вопросом:</b>"]
+        inj = apifootball.injuries(f["id"])
+        for tid, name in ((f["home_id"], home), (f["away_id"], away)):
+            items = [i for i in inj if i["team_id"] == tid]
+            if items:
+                desc = ", ".join(f"{escape(i['player'])} ({_INJ_REASON.get(i['reason'], i['reason'] or '?')}"
+                                 + (", под вопросом" if i["type"] == "Questionable" else "") + ")" for i in items[:10])
+            else:
+                desc = "все в строю (по данным API)"
+            lines.append(f"{escape(name)}: {desc}")
+        h2h = apifootball.head_to_head(f["home_id"], f["away_id"])
+        if h2h:
+            lines += ["", "<b>⚔️ Личные встречи:</b>"]
+            for m in h2h[:5]:
+                lines.append(f"{m['date']:%d.%m.%Y} {escape(m['home'])} {m['hg']}:{m['ag']} {escape(m['away'])}")
+        return "\n".join(lines)
+    except apifootball.ApiError as exc:
+        return f"\n\nℹ️ {escape(str(exc))}"
 
 
 def text_matches(league: str, days: int = 7, only_value: bool = False) -> str:
@@ -262,6 +312,8 @@ def matches(league: str, days: int = 7, only_value: bool = False) -> tuple[str, 
         return (f"{name}: ближайших матчей с линией на {days} дн. не найдено.\n"
                 "Можно спросить прогноз вручную: напишите «Команда1 - Команда2»"), []
     out = [f"<b>{name}</b> — {'value-ставки' if only_value else 'ближайшие матчи'}"]
+    if stale_note(df):
+        out.append(stale_note(df))
     shown = 0
     pairs: list[tuple[str, str]] = []
     for r in fx.itertuples():
@@ -334,7 +386,7 @@ def text_rating(league: str) -> str:
     cur = set(_current_teams(model, df))
     r = model.rating()
     r = r[r["team"].isin(cur)].reset_index(drop=True)
-    lines = [f"<b>Рейтинг силы — {data.LEAGUES[league]['name']}</b>",
+    lines = [stale_note(df) + f"<b>Рейтинг силы — {data.LEAGUES[league]['name']}</b>",
              "<i>голы за/против за матч против средней команды</i>", "<pre>"]
     for i, x in r.iterrows():
         lines.append(f"{i + 1:>2}. {x.team[:16]:<16} {x.gf:4.2f} {x.ga:4.2f} {x['diff']:+.2f}")

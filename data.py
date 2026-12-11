@@ -27,6 +27,8 @@ LEAGUES: dict[str, dict] = {
     "ligue1":     {"name": "Франция — Лига 1",      "code": "F1",  "type": "main"},
     "eredivisie": {"name": "Нидерланды — Эредивизи", "code": "N1", "type": "main"},
     "portugal":   {"name": "Португалия — Примейра", "code": "P1",  "type": "main"},
+    # из API-Football (нужен API_FOOTBALL_KEY), коэффициентов нет — только прогнозы
+    "upl":        {"name": "Украина — Премьер-лига", "type": "api"},
 }
 
 # Кандидаты колонок с коэффициентами: сначала средние по рынку, потом конкретные букмекеры.
@@ -132,10 +134,29 @@ def _normalize(df: pd.DataFrame, odds_map: dict[str, list[str]], with_goals: boo
     return out
 
 
+_ODDS_COLS = ["oh", "od", "oa", "oo", "ou"]
+
+
+def _from_api(df: pd.DataFrame, with_goals: bool) -> pd.DataFrame:
+    cols = ["date", "time", "home", "away"] + (["hg", "ag"] if with_goals else [])
+    out = df[cols].copy()
+    for c in _ODDS_COLS + (["hst", "ast"] if with_goals else []):
+        out[c] = np.nan
+    return out.sort_values("date").reset_index(drop=True)
+
+
 def load_results(league: str, n_seasons: int | None = None) -> pd.DataFrame:
     """Сыгранные матчи лиги за последние n сезонов, отсортированные по дате."""
     info = LEAGUES[league]
     n_seasons = n_seasons or config.SEASONS
+    if info["type"] == "api":
+        import apifootball
+        if not apifootball.enabled():
+            raise DataError(f"{info['name']}: нужен ключ API-Football (API_FOOTBALL_KEY в .env)")
+        try:
+            return _from_api(apifootball.league_results(league, n_seasons), with_goals=True)
+        except apifootball.ApiError as exc:
+            raise DataError(f"{info['name']}: {exc}") from exc
     cache = config.CACHE_DIR
     frames = []
     if info["type"] == "main":
@@ -169,6 +190,14 @@ def load_fixtures(league: str, days: int = 7) -> pd.DataFrame:
     """Ближайшие матчи лиги (с коэффициентами, если букмекеры уже дали линию)."""
     info = LEAGUES[league]
     cache = config.CACHE_DIR
+    if info["type"] == "api":
+        import apifootball
+        try:
+            df = apifootball.league_upcoming(league, days) if apifootball.enabled() else pd.DataFrame()
+        except apifootball.ApiError as exc:
+            log.warning("%s: %s", info["name"], exc)
+            df = pd.DataFrame()
+        return _from_api(df, with_goals=False) if not df.empty else pd.DataFrame()
     if info["type"] == "main":
         path = _fetch(f"{BASE_URL}/fixtures.csv", cache / "fixtures.csv", max_age_h=3, required=False)
         if not path:

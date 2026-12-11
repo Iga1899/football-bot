@@ -45,6 +45,21 @@ ALIASES: dict[str, list[str]] = {
     # Нидерланды, Португалия
     "аякс": ["Ajax"], "псв": ["PSV Eindhoven"], "фейеноорд": ["Feyenoord"], "аз": ["AZ Alkmaar"],
     "бенфика": ["Benfica"], "порту": ["Porto"], "спортинг": ["Sp Lisbon"], "брага": ["Sp Braga"],
+    # Украина (названия как в API-Football; несколько вариантов на случай отличий)
+    "шахтер": ["Shakhtar Donetsk", "Shakhtar"], "шахтар": ["Shakhtar Donetsk", "Shakhtar"],
+    "динамо киев": ["Dynamo Kyiv", "Dinamo Kiev"], "динамо кийв": ["Dynamo Kyiv", "Dinamo Kiev"],
+    "динамо": ["Dynamo Kyiv", "Dinamo Kiev"], "полесье": ["Polissya", "Polissya Zhytomyr"],
+    "полисся": ["Polissya", "Polissya Zhytomyr"], "кривбасс": ["Kryvbas", "Kryvbas KR"],
+    "кривбас": ["Kryvbas", "Kryvbas KR"], "александрия": ["Oleksandriya", "Oleksandria"],
+    "олександрия": ["Oleksandriya", "Oleksandria"], "заря": ["Zorya Luhansk", "Zorya"],
+    "зоря": ["Zorya Luhansk", "Zorya"], "карпаты": ["Karpaty Lviv", "Karpaty"], "карпати": ["Karpaty Lviv", "Karpaty"],
+    "рух": ["Rukh Lviv", "Rukh Vynnyky"], "лнз": ["LNZ Cherkasy", "LNZ-Lebedyn"], "верес": ["Veres Rivne", "Veres"],
+    "колос": ["Kolos Kovalivka", "Kolos"], "оболонь": ["Obolon Kyiv", "Obolon"], "ворскла": ["Vorskla Poltava", "Vorskla"],
+    "черноморец": ["Chornomorets Odesa", "Chornomorets"], "чорноморець": ["Chornomorets Odesa", "Chornomorets"],
+    "металлист 1925": ["Metalist 1925", "Metalist 1925 Kharkiv"], "металист 1925": ["Metalist 1925", "Metalist 1925 Kharkiv"],
+    "ингулец": ["Inhulets", "Inhulets Petrove"], "ингулець": ["Inhulets", "Inhulets Petrove"],
+    "эпицентр": ["Epitsentr Kamianets-Podilskyi", "Epitsentr"], "епицентр": ["Epitsentr Kamianets-Podilskyi", "Epitsentr"],
+    "кудровка": ["Kudrivka", "FC Kudrivka"], "кудривка": ["Kudrivka", "FC Kudrivka"],
 }
 
 _TR = dict(zip("абвгдеёзийклмнопрстуфыэ", "abvgdeeziyklmnoprstufye"))
