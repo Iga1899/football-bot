@@ -10,6 +10,7 @@ from html import escape
 import pandas as pd
 
 import backtest
+import value
 from aliases import ALIASES, translit
 
 _EN2RU = str.maketrans("qwertyuiop[]asdfghjkl;'zxcvbnm,.`", "йцукенгшщзхъфывапролджэячсмитьбюё")
@@ -171,21 +172,8 @@ def _odds(o) -> str:
     return f"{o:.2f}" if o == o and o is not None else "—"  # o == o — проверка на NaN
 
 
-def _value_lines(p: dict, odds: dict, edge: float = None) -> list[str]:
-    edge = config.VALUE_EDGE if edge is None else edge
-    found = []
-    for name, pk, ok in [("П1", "p_home", "oh"), ("Х", "p_draw", "od"), ("П2", "p_away", "oa"),
-                         ("ТБ 2.5", "p_over25", "oo"), ("ТМ 2.5", "p_under25", "ou")]:
-        o = odds.get(ok)
-        if o is None or o != o or o > config.MAX_ODDS:
-            continue
-        e = p[pk] * o - 1
-        if e > config.MAX_EDGE:
-            found.append((-1, f"⚠️ {name} @ {o:.2f}: модель {pct(p[pk])}, рынок {pct(1 / o)} — "
-                              "слишком большое расхождение, вероятнее ошибка модели"))
-        elif e >= edge:
-            found.append((e, f"✅ {name} @ {o:.2f} (модель {pct(p[pk])}, перевес +{e * 100:.0f}%)"))
-    return [s for _, s in sorted(found, reverse=True)]
+def _value_lines(p: dict, odds: dict) -> list[str]:
+    return [value.describe(x) for x in value.signals(p, odds)]
 
 
 def _form(df: pd.DataFrame, team: str, n: int = 5) -> list[str]:
@@ -387,6 +375,12 @@ def text_backtest(league: str) -> str:
         better = "лучше" if r["model_ll"] < r["market_ll"] else "хуже"
         lines.append(f"Log loss: модель {r['model_ll']:.4f}, букмекеры {r['market_ll']:.4f} "
                      f"→ модель {better} рынка")
+    if r.get("blended_ll") is not None:
+        lines.append(f"Смесь модели и рынка (вес модели {config.MODEL_WEIGHT:.0%}): log loss {r['blended_ll']:.4f}")
+    if r.get("best_w"):
+        ll, w = r["best_w"]
+        lines.append(f"Лучший вес модели на истории: {w:.0%} (log loss {ll:.4f})" +
+                     (" — модель ничего не добавляет к рынку" if w == 0 else ""))
     c = r["calib"]
     lines.append(f"Тотал больше 2.5: модель {c['model_over'] * 100:.0f}%, "
                  + (f"рынок {c['market_over'] * 100:.0f}%, " if c["market_over"] is not None else "")
@@ -396,7 +390,7 @@ def text_backtest(league: str) -> str:
                      f"на самом деле {c['real_over_recent'] * 100:.0f}%")
     lines += [
         "",
-        f"Ставки по 1 ед. при перевесе ≥{r['edge'] * 100:.0f}% (по коэф. закрытия):",
+        f"Ставки по 1 ед. при перевесе ≥{r['edge'] * 100:.0f}% после смешивания с рынком (коэф. закрытия):",
         line("1X2", r["x2"]),
         line("Тотал 2.5", r["ou"]),
         "",

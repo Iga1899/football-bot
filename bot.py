@@ -12,8 +12,12 @@ from telegram.constants import ChatAction, ParseMode
 from telegram.ext import (Application, CallbackQueryHandler, CommandHandler, ContextTypes,
                           MessageHandler, filters)
 
+import datetime as dt
+from zoneinfo import ZoneInfo
+
 import config
 import data
+import journal
 import service
 from service import UserError
 
@@ -31,11 +35,13 @@ BTN_RATING = "📊 Рейтинг"
 BTN_LEAGUE = "🏆 Лига"
 BTN_BACKTEST = "📈 Бэктест"
 BTN_HELP = "❓ Помощь"
+BTN_JOURNAL = "📒 Дневник"
 
 MENU = ReplyKeyboardMarkup(
     [[KeyboardButton(BTN_MATCHES), KeyboardButton(BTN_VALUE)],
      [KeyboardButton(BTN_RATING), KeyboardButton(BTN_LEAGUE)],
-     [KeyboardButton(BTN_BACKTEST), KeyboardButton(BTN_HELP)]],
+     [KeyboardButton(BTN_JOURNAL), KeyboardButton(BTN_BACKTEST)],
+     [KeyboardButton(BTN_HELP)]],
     resize_keyboard=True, is_persistent=True,
     input_field_placeholder="Например: Арсенал - Челси",
 )
@@ -103,6 +109,8 @@ HELP = """<b>Футбольный бот-аналитик</b> ⚽
 {value} — только матчи, где модель видит перевес над букмекером
 {rating} — рейтинг силы команд; нажмите на команду — её статистика
 {league} — выбрать лигу (сейчас: <b>{cur}</b>)
+{journal} — дневник: бот сам записывает свои ✅-сигналы и проверяет, сыграли ли они.
+Каждый понедельник в {hour}:00 присылает отчёт за неделю
 {backtest} — как модель сыграла бы на прошлых сезонах
 
 Прогноз на любую пару — просто напишите: <b>Арсенал - Челси</b> или <b>Inter - Milan</b>.
@@ -123,6 +131,9 @@ def restricted(func):
             else:
                 await update.effective_message.reply_text(f"Доступ закрыт. Ваш ID: {user.id if user else '?'}")
             return
+        if update.effective_chat and not context.chat_data.get("subscribed"):
+            await asyncio.to_thread(journal.add_chat, update.effective_chat.id)
+            context.chat_data["subscribed"] = True
         return await func(update, context)
     return wrapper
 
@@ -183,7 +194,8 @@ async def run_job(update: Update, func, *args, keyboard=None) -> None:
 
 async def do_help(update, context):
     await send(update, HELP.format(matches=BTN_MATCHES, value=BTN_VALUE, rating=BTN_RATING,
-                                   league=BTN_LEAGUE, backtest=BTN_BACKTEST,
+                                   league=BTN_LEAGUE, backtest=BTN_BACKTEST, journal=BTN_JOURNAL,
+                                   hour=config.REPORT_HOUR,
                                    cur=data.LEAGUES[current_league(context)]["name"]), MENU)
 
 
@@ -300,6 +312,37 @@ async def cmd_backtest(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 @restricted
+async def cmd_journal(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await run_job(update, journal.report)
+
+
+# ---------- фоновые задачи дневника ----------
+
+async def job_scan(context: ContextTypes.DEFAULT_TYPE):
+    try:
+        await asyncio.to_thread(journal.scan)
+    except Exception:  # noqa: BLE001
+        log.exception("Дневник: ошибка при поиске сигналов")
+
+
+async def job_settle(context: ContextTypes.DEFAULT_TYPE):
+    try:
+        await asyncio.to_thread(journal.settle)
+    except Exception:  # noqa: BLE001
+        log.exception("Дневник: ошибка при проверке результатов")
+
+
+async def job_report(context: ContextTypes.DEFAULT_TYPE):
+    await asyncio.to_thread(journal.settle)
+    text = await asyncio.to_thread(journal.report)
+    for chat_id in await asyncio.to_thread(journal.chats):
+        try:
+            await context.bot.send_message(chat_id, text, parse_mode=ParseMode.HTML)
+        except Exception as exc:  # noqa: BLE001 — пользователь мог заблокировать бота
+            log.warning("Не отправил отчёт в %s: %s", chat_id, exc)
+
+
+@restricted
 async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = (update.effective_message.text or "").strip()
     league = current_league(context)
@@ -310,6 +353,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         BTN_LEAGUE: lambda: do_league_menu(update, context),
         BTN_BACKTEST: lambda: do_backtest(update, league),
         BTN_HELP: lambda: do_help(update, context),
+        BTN_JOURNAL: lambda: run_job(update, journal.report),
     }
     if text in menu:
         await menu[text]()
@@ -354,6 +398,7 @@ async def post_init(app: Application) -> None:
         BotCommand("value", "Матчи с перевесом над букмекером"),
         BotCommand("rating", "Рейтинг силы команд"),
         BotCommand("league", "Выбрать лигу"),
+        BotCommand("journal", "Дневник сигналов"),
         BotCommand("backtest", "Проверка модели на истории"),
     ])
     log.info("Бот запущен. Откройте его в Telegram и нажмите /start")
@@ -373,7 +418,14 @@ def main() -> None:
     app.add_handler(CommandHandler("rating", cmd_rating))
     app.add_handler(CommandHandler("teams", cmd_teams))
     app.add_handler(CommandHandler("backtest", cmd_backtest))
+    app.add_handler(CommandHandler("journal", cmd_journal))
     app.add_handler(CallbackQueryHandler(on_button))
+
+    jq = app.job_queue
+    jq.run_repeating(job_scan, interval=3 * 3600, first=90, name="scan")
+    jq.run_repeating(job_settle, interval=6 * 3600, first=300, name="settle")
+    jq.run_daily(job_report, time=dt.time(config.REPORT_HOUR, 0, tzinfo=ZoneInfo(config.TIMEZONE)),
+                 days=(config.REPORT_WEEKDAY,), name="report")
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
     app.run_polling(allowed_updates=Update.ALL_TYPES)
 

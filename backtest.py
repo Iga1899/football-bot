@@ -8,6 +8,7 @@ import pandas as pd
 
 import config
 from model import fit
+from value import blend, market_probs
 
 MIN_TEAM_GAMES = 8  # не ставим, если у команды мало матчей в выборке (новички лиги)
 
@@ -60,7 +61,29 @@ def run(df: pd.DataFrame, edge: float | None = None, max_odds: float | None = No
     else:
         model_ll_same = model_ll
 
-    # Ставки: ровно 1 единица на исход с наибольшим перевесом в каждом рынке
+    # Смешивание с рынком (как в боте) и подбор лучшего веса модели по log loss
+    def mixed(row, pkeys, okeys, w=None):
+        mk = market_probs([getattr(row, k) for k in okeys])
+        return blend([getattr(row, k) for k in pkeys], mk, w)
+    for x_keys, o_keys, b_keys in [(("pH", "pD", "pA"), ("oH", "oD", "oA"), ("bH", "bD", "bA")),
+                                   (("pO", "pU"), ("oO", "oU"), ("bO", "bU"))]:
+        vals = [mixed(r, x_keys, o_keys) for r in rec.itertuples()]
+        for i, k in enumerate(b_keys):
+            rec[k] = [v[i] for v in vals]
+    best_w = None
+    if has_odds.any():
+        sub = rec[has_odds]
+        pos = sub["res"].map({"H": 0, "D": 1, "A": 2}).to_numpy()
+        scores = []
+        for w in [i / 10 for i in range(11)]:
+            pr = np.array([mixed(r, ("pH", "pD", "pA"), ("oH", "oD", "oA"), w) for r in sub.itertuples()])
+            scores.append((float(-np.log(pr[np.arange(len(sub)), pos]).mean()), w))
+        best_w = min(scores)
+        blended_ll = dict((w, ll) for ll, w in scores).get(config.MODEL_WEIGHT)
+    else:
+        blended_ll = None
+
+    # Ставки: ровно 1 единица на исход с наибольшим перевесом в каждом рынке (по смешанной вероятности)
     def simulate(outcomes: list[tuple[str, str]], winner) -> dict:
         profit, n, wins = 0.0, 0, 0
         for x in rec.itertuples():
@@ -70,7 +93,7 @@ def run(df: pd.DataFrame, edge: float | None = None, max_odds: float | None = No
                 if o is None or (isinstance(o, float) and math.isnan(o)) or o > max_odds:
                     continue
                 e = getattr(x, pk) * o - 1
-                if e > config.MAX_EDGE:
+                if getattr(x, "p" + pk[1:]) * o - 1 > config.MAX_EDGE:
                     continue
                 if e >= edge and (best is None or e > best[0]):
                     best = (e, pk, o)
@@ -83,8 +106,8 @@ def run(df: pd.DataFrame, edge: float | None = None, max_odds: float | None = No
                     profit -= 1
         return {"bets": n, "wins": wins, "profit": profit, "roi": profit / n if n else 0.0}
 
-    bets_1x2 = simulate([("pH", "oH"), ("pD", "oD"), ("pA", "oA")], lambda x, k: x.res == k[1])
-    bets_ou = simulate([("pO", "oO"), ("pU", "oU")], lambda x, k: x.over == (k == "pO"))
+    bets_1x2 = simulate([("bH", "oH"), ("bD", "oD"), ("bA", "oA")], lambda x, k: x.res == k[1])
+    bets_ou = simulate([("bO", "oO"), ("bU", "oU")], lambda x, k: x.over == (k == "bO"))
 
     # Калибровка тоталов: средняя вероятность ТБ 2.5 у модели и рынка против реальной доли
     calib = {"model_over": float(rec["pO"].mean()), "real_over": float(rec["over"].mean()),
@@ -99,7 +122,7 @@ def run(df: pd.DataFrame, edge: float | None = None, max_odds: float | None = No
                      real_over_recent=float(recent["over"].mean()))
 
     return {
-        "calib": calib,
+        "calib": calib, "best_w": best_w, "blended_ll": blended_ll,
         "from": rec["date"].min(), "to": rec["date"].max(), "matches": len(rec),
         "model_ll": model_ll_same, "market_ll": market_ll,
         "accuracy": float((rec[["pH", "pD", "pA"]].idxmax(axis=1).str[1] == rec["res"]).mean()),

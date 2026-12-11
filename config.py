@@ -29,3 +29,7 @@ HALF_LIFE_DAYS = _float("HALF_LIFE_DAYS", 240)   # вес матча падае�
 VALUE_EDGE = _float("VALUE_EDGE", 0.05)          # минимальный перевес для value-ставки (5%)
 MAX_ODDS = _float("MAX_ODDS", 6.0)               # не предлагать ставки с коэф. выше
 MAX_EDGE = _float("MAX_EDGE", 0.30)            # перевес больше этого — скорее ошибка модели
+MODEL_WEIGHT = _float("MODEL_WEIGHT", 0.3)     # вес модели при смешивании с рынком (0 = только рынок)
+REPORT_WEEKDAY = int(_float("REPORT_WEEKDAY", 1))  # день еженедельного отчёта: 0=вс, 1=пн, ... 6=сб
+REPORT_HOUR = int(_float("REPORT_HOUR", 10))       # час отчёта (по Киеву)
+TIMEZONE = os.getenv("TIMEZONE", "Europe/Kyiv")
