@@ -387,8 +387,21 @@ async def job_report(context: ContextTypes.DEFAULT_TYPE):
 
 @restricted
 async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    text = (update.effective_message.text or "").strip()
+    # убираем невидимые символы, которые бывают при копировании («/tuning» из чужого сообщения)
+    text = re.sub(r"[\u200b-\u200f\u2060\ufeff]", "", update.effective_message.text or "").strip()
     league = current_league(context)
+    if text.startswith("/"):  # команда, которую Telegram не распознал как команду
+        cmd = text[1:].split()[0].split("@")[0].lower() if len(text) > 1 else ""
+        slash = {"tuning": lambda: do_tuning(update), "journal": lambda: run_job(update, journal.report),
+                 "matches": lambda: do_matches(update, league, False), "value": lambda: do_matches(update, league, True),
+                 "rating": lambda: do_rating(update, league), "backtest": lambda: do_backtest(update, league),
+                 "start": lambda: do_help(update, context), "help": lambda: do_help(update, context),
+                 "menu": lambda: do_help(update, context), "league": lambda: do_league_menu(update, context)}
+        if cmd in slash:
+            await slash[cmd]()
+        else:
+            await send(update, "Не знаю такой команды. Пользуйтесь кнопками внизу или /help")
+        return
     menu = {
         BTN_MATCHES: lambda: do_matches(update, league, False),
         BTN_VALUE: lambda: do_matches(update, league, True),
@@ -450,6 +463,7 @@ async def post_init(app: Application) -> None:
         BotCommand("rating", "Рейтинг силы команд"),
         BotCommand("league", "Выбрать лигу"),
         BotCommand("journal", "Дневник сигналов"),
+        BotCommand("tuning", "Настройки модели по всем лигам"),
         BotCommand("backtest", "Проверка модели на истории"),
     ])
     log.info("Бот запущен. Откройте его в Telegram и нажмите /start")
