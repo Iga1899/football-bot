@@ -28,3 +28,4 @@ SEASONS = int(_float("SEASONS", 4))              # сколько сезонов
 HALF_LIFE_DAYS = _float("HALF_LIFE_DAYS", 240)   # вес матча падает вдвое за столько дней
 VALUE_EDGE = _float("VALUE_EDGE", 0.05)          # минимальный перевес для value-ставки (5%)
 MAX_ODDS = _float("MAX_ODDS", 6.0)               # не предлагать ставки с коэф. выше
+MAX_EDGE = _float("MAX_EDGE", 0.30)            # перевес больше этого — скорее ошибка модели

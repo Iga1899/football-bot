@@ -73,9 +73,17 @@ class Model:
         return pd.DataFrame(rows).sort_values("diff", ascending=False).reset_index(drop=True)
 
 
+NEWCOMER_GAMES = 30      # команда с меньшим числом матчей в выборке считается новичком лиги
+NEWCOMER_PRIOR = (-0.25, 0.20)  # априори новичок забивает ~22% меньше и пропускает ~22% больше среднего
+NEWCOMER_RIDGE = 15.0    # сила априорного мнения (≈ 10-12 матчей)
+
+
 def fit(matches: pd.DataFrame, ref_date: pd.Timestamp | None = None,
         half_life_days: float = 240, ridge: float = 2.0, max_age_days: float = 3 * 365) -> Model:
-    """Обучить модель на матчах (колонки date, home, away, hg, ag)."""
+    """Обучить модель на матчах (колонки date, home, away, hg, ag).
+
+    Регуляризация тянет рейтинги к среднему (0), а для новичков лиги (мало матчей) —
+    к уровню типичной поднявшейся команды, чтобы 10-15 удачных игр не делали её фаворитом."""
     if ref_date is None:
         ref_date = matches["date"].max() + pd.Timedelta(days=1)
     df = matches[(matches["date"] < ref_date) &
@@ -104,8 +112,14 @@ def fit(matches: pd.DataFrame, ref_date: pd.Timestamp | None = None,
     w = np.power(0.5, age / half_life_days)
     w = np.concatenate([w, w])
 
+    games = pd.concat([df["home"], df["away"]]).value_counts().to_dict()
     penalty = np.full(2 + 2 * n, ridge)
     penalty[:2] = 0.0
+    prior = np.zeros(2 + 2 * n)
+    for t, k in idx.items():
+        if games.get(t, 0) < NEWCOMER_GAMES:
+            penalty[2 + k] = penalty[2 + n + k] = NEWCOMER_RIDGE
+            prior[2 + k], prior[2 + n + k] = NEWCOMER_PRIOR
     beta = np.zeros(2 + 2 * n)
     beta[0] = math.log(max(y.mean(), 0.1))
     for _ in range(100):
@@ -114,7 +128,7 @@ def fit(matches: pd.DataFrame, ref_date: pd.Timestamp | None = None,
         z = eta + (y - mu) / mu
         wm = w * mu
         A = X.T @ (wm[:, None] * X) + np.diag(penalty)
-        b = X.T @ (wm * z)
+        b = X.T @ (wm * z) + penalty * prior
         new = np.linalg.solve(A, b)
         if np.max(np.abs(new - beta)) < 1e-7:
             beta = new
@@ -126,7 +140,6 @@ def fit(matches: pd.DataFrame, ref_date: pd.Timestamp | None = None,
     c = beta[0] + att.mean() + dfn.mean()
     att, dfn = att - att.mean(), dfn - dfn.mean()
 
-    games = pd.concat([df["home"], df["away"]]).value_counts().to_dict()
     return Model(
         teams=teams,
         attack=dict(zip(teams, att)),

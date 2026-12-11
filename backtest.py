@@ -70,6 +70,8 @@ def run(df: pd.DataFrame, edge: float | None = None, max_odds: float | None = No
                 if o is None or (isinstance(o, float) and math.isnan(o)) or o > max_odds:
                     continue
                 e = getattr(x, pk) * o - 1
+                if e > config.MAX_EDGE:
+                    continue
                 if e >= edge and (best is None or e > best[0]):
                     best = (e, pk, o)
             if best:

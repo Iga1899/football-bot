@@ -57,7 +57,8 @@ def _current_teams(model: Model, df: pd.DataFrame) -> list[str]:
     return [t for t in model.teams if t in cur] or model.teams
 
 
-def resolve_team(model: Model, df: pd.DataFrame, query: str) -> str:
+def resolve_team(model: Model, df: pd.DataFrame, query: str, strict: bool = False) -> str:
+    """Найти команду по запросу. strict=True — только точные совпадения (для поиска лиги)."""
     q = " ".join(query.strip().lower().replace("ё", "е").split())
     teams = model.teams
     low = {t.lower(): t for t in teams}
@@ -74,6 +75,11 @@ def resolve_team(model: Model, df: pd.DataFrame, query: str) -> str:
         if q in low:
             return low[q]
     current = _current_teams(model, df)
+    if strict:
+        starts = [t for t in current if t.lower().startswith(q)] if len(q) >= 3 else []
+        if len(starts) == 1:
+            return starts[0]
+        raise UserError("нет точного совпадения")
     starts = [t for t in current if t.lower().startswith(q)] or [t for t in teams if t.lower().startswith(q)]
     if len(starts) == 1:
         return starts[0]
@@ -86,6 +92,37 @@ def resolve_team(model: Model, df: pd.DataFrame, query: str) -> str:
     hint = ", ".join((starts or contains)[:5])
     raise UserError(f"Не нашёл команду «{escape(query)}»." + (f" Может: {escape(hint)}?" if hint else
                     " Список команд: /teams"))
+
+
+def find_league(queries: list[str], preferred: str) -> tuple[str, list[str]]:
+    """Найти лигу, где есть все команды из запроса. Сначала текущая лига, потом остальные;
+    сначала точные совпадения, потом нечёткие. Возвращает (лига, найденные названия)."""
+    order = [preferred] + [k for k in data.LEAGUES if k != preferred]
+    for strict in (True, False):
+        for lg in order:
+            try:
+                model, df = get(lg)
+                return lg, [resolve_team(model, df, q, strict=strict) for q in queries]
+            except UserError:
+                continue
+    # не нашли лигу со всеми командами: проверим, не из разных ли они лиг
+    if len(queries) > 1:
+        found = {}
+        for q in queries:
+            for lg in order:
+                try:
+                    model, df = get(lg)
+                    found[q] = (lg, resolve_team(model, df, q, strict=True))
+                    break
+                except UserError:
+                    continue
+        if len(found) == len(queries) and len({lg for lg, _ in found.values()}) > 1:
+            names = ", ".join(f"{escape(n)} ({data.LEAGUES[lg]['name']})" for lg, n in found.values())
+            raise UserError(f"Команды из разных лиг: {names}. Такие матчи (еврокубки) модель пока не считает.")
+    model, df = get(preferred)
+    for q in queries:  # покажем понятную ошибку по первой ненайденной команде
+        resolve_team(model, df, q)
+    raise UserError("Не нашёл эти команды ни в одной лиге. Список команд: /teams")
 
 
 def pct(p: float) -> str:
@@ -109,8 +146,11 @@ def _value_lines(p: dict, odds: dict, edge: float = None) -> list[str]:
         if o is None or o != o or o > config.MAX_ODDS:
             continue
         e = p[pk] * o - 1
-        if e >= edge:
-            found.append((e, f"{name} @ {o:.2f} (модель {pct(p[pk])}, перевес +{e * 100:.0f}%)"))
+        if e > config.MAX_EDGE:
+            found.append((-1, f"⚠️ {name} @ {o:.2f}: модель {pct(p[pk])}, рынок {pct(1 / o)} — "
+                              "слишком большое расхождение, вероятнее ошибка модели"))
+        elif e >= edge:
+            found.append((e, f"✅ {name} @ {o:.2f} (модель {pct(p[pk])}, перевес +{e * 100:.0f}%)"))
     return [s for _, s in sorted(found, reverse=True)]
 
 
@@ -147,7 +187,7 @@ def format_prediction(p: dict, df: pd.DataFrame, model: Model, odds: dict | None
         lines += ["", "Коэф. рынка: П1 {} · Х {} · П2 {} · ТБ {} · ТМ {}".format(
             *(_odds(odds.get(k)) for k in ("oh", "od", "oa", "oo", "ou")))]
         vals = _value_lines(p, odds)
-        lines += (["✅ Value: " + v for v in vals] if vals else ["Value-ставок нет."])
+        lines += (vals if vals else ["Value-ставок нет."])
     lines += ["", f"Форма {h}: {_form_short(df, p['home'])}   {a}: {_form_short(df, p['away'])}"]
     few = [t for t in (p["home"], p["away"]) if model.games.get(t, 0) < 8]
     if few:
@@ -167,9 +207,8 @@ def text_leagues(current: str) -> str:
 
 
 def text_predict(league: str, home_q: str, away_q: str) -> str:
+    league, (home, away) = find_league([home_q, away_q], league)
     model, df = get(league)
-    home = resolve_team(model, df, home_q)
-    away = resolve_team(model, df, away_q)
     if home == away:
         raise UserError("Это одна и та же команда.")
     odds = None
@@ -178,7 +217,8 @@ def text_predict(league: str, home_q: str, away_q: str) -> str:
         row = fx[(fx["home"] == home) & (fx["away"] == away)]
         if not row.empty:
             odds = row.iloc[0][["oh", "od", "oa", "oo", "ou"]].to_dict()
-    return format_prediction(model.predict(home, away), df, model, odds)
+    return (f"🏆 {data.LEAGUES[league]['name']}\n" +
+            format_prediction(model.predict(home, away), df, model, odds))
 
 
 def text_matches(league: str, days: int = 7, only_value: bool = False) -> str:
@@ -196,7 +236,7 @@ def text_matches(league: str, days: int = 7, only_value: bool = False) -> str:
         p = model.predict(r.home, r.away)
         odds = {"oh": r.oh, "od": r.od, "oa": r.oa, "oo": r.oo, "ou": r.ou}
         vals = _value_lines(p, odds)
-        if only_value and not vals:
+        if only_value and not any(v.startswith("✅") for v in vals):
             continue
         shown += 1
         t = f" {r.time}" if r.time and r.time != "nan" else ""
@@ -206,7 +246,7 @@ def text_matches(league: str, days: int = 7, only_value: bool = False) -> str:
             f"ТБ2.5 {pct(p['p_over25'])} | ОЗ {pct(p['p_btts'])}",
             f"Коэф.: {_odds(r.oh)} / {_odds(r.od)} / {_odds(r.oa)}  ТБ {_odds(r.oo)} ТМ {_odds(r.ou)}",
         ]
-        block += ["✅ " + v for v in vals]
+        block += vals
         out += block
     if only_value and not shown:
         out.append(f"\nНа ближайшие {days} дн. перевеса ≥{config.VALUE_EDGE * 100:.0f}% не найдено.")
@@ -214,8 +254,8 @@ def text_matches(league: str, days: int = 7, only_value: bool = False) -> str:
 
 
 def text_team(league: str, query: str) -> str:
+    league, (team,) = find_league([query], league)
     model, df = get(league)
-    team = resolve_team(model, df, query)
     rating = model.rating()
     cur = set(_current_teams(model, df))
     rating = rating[rating["team"].isin(cur)].reset_index(drop=True)
@@ -232,7 +272,7 @@ def text_team(league: str, query: str) -> str:
         return f"{len(g)} игр: {w}-{d}-{l}, голы {int(g[gf].sum())}:{int(g[ga].sum())}"
 
     lines = [
-        f"<b>{escape(team)}</b>",
+        f"<b>{escape(team)}</b> — {data.LEAGUES[league]['name']}",
         f"Место в рейтинге силы: {pos[0] + 1 if len(pos) else '—'} из {len(rating)}",
         f"Модель: забивает {row.gf:.2f}, пропускает {row.ga:.2f} за матч (против средней команды)",
         f"Дома (сезон): {rec(hm, 'hg', 'ag')}",
