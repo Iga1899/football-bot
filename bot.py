@@ -19,6 +19,7 @@ import config
 import data
 import journal
 import service
+import tuning
 from service import UserError
 
 logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s: %(message)s", level=logging.INFO)
@@ -339,9 +340,30 @@ async def cmd_journal(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def job_scan(context: ContextTypes.DEFAULT_TYPE):
     try:
-        await asyncio.to_thread(journal.scan)
+        new = await asyncio.to_thread(journal.scan)
     except Exception:  # noqa: BLE001
         log.exception("Дневник: ошибка при поиске сигналов")
+        return
+    if new:
+        await broadcast(context, journal.format_new(new))
+
+
+async def broadcast(context: ContextTypes.DEFAULT_TYPE, text: str) -> None:
+    for chat_id in await asyncio.to_thread(journal.chats):
+        try:
+            await context.bot.send_message(chat_id, text, parse_mode=ParseMode.HTML)
+        except Exception as exc:  # noqa: BLE001 — пользователь мог заблокировать бота
+            log.warning("Не отправил сообщение в %s: %s", chat_id, exc)
+
+
+async def job_tune(context: ContextTypes.DEFAULT_TYPE):
+    """Раз в неделю подстроить вес модели и долю ударов в створ под каждую лигу (по бэктесту)."""
+    try:
+        n = await asyncio.to_thread(tuning.tune_stale)
+        if n:
+            log.info("Перенастроено лиг: %d", n)
+    except Exception:  # noqa: BLE001
+        log.exception("Ошибка настройки лиг")
 
 
 async def job_settle(context: ContextTypes.DEFAULT_TYPE):
@@ -354,11 +376,7 @@ async def job_settle(context: ContextTypes.DEFAULT_TYPE):
 async def job_report(context: ContextTypes.DEFAULT_TYPE):
     await asyncio.to_thread(journal.settle)
     text = await asyncio.to_thread(journal.report)
-    for chat_id in await asyncio.to_thread(journal.chats):
-        try:
-            await context.bot.send_message(chat_id, text, parse_mode=ParseMode.HTML)
-        except Exception as exc:  # noqa: BLE001 — пользователь мог заблокировать бота
-            log.warning("Не отправил отчёт в %s: %s", chat_id, exc)
+    await broadcast(context, text)
 
 
 @restricted
@@ -449,6 +467,9 @@ def main() -> None:
     jq = app.job_queue
     jq.run_repeating(job_scan, interval=3 * 3600, first=90, name="scan")
     jq.run_repeating(job_settle, interval=6 * 3600, first=300, name="settle")
+    # настройка лиг: через 10 мин после запуска (только устаревшие) и каждую ночь в 05:00
+    jq.run_once(job_tune, when=600, name="tune-start")
+    jq.run_daily(job_tune, time=dt.time(5, 0, tzinfo=ZoneInfo(config.TIMEZONE)), name="tune")
     jq.run_daily(job_report, time=dt.time(config.REPORT_HOUR, 0, tzinfo=ZoneInfo(config.TIMEZONE)),
                  days=(config.REPORT_WEEKDAY,), name="report")
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))

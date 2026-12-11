@@ -79,7 +79,45 @@ NEWCOMER_RIDGE = 15.0    # сила априорного мнения (≈ 10-12
 
 
 def fit(matches: pd.DataFrame, ref_date: pd.Timestamp | None = None,
-        half_life_days: float = 240, ridge: float = 2.0, max_age_days: float = 3 * 365) -> Model:
+        half_life_days: float = 240, ridge: float = 2.0, max_age_days: float = 3 * 365,
+        shots_weight: float = 0.0) -> Model:
+    """Модель по голам; при shots_weight > 0 сила команд частично берётся из ударов в створ
+    (они меньше зависят от везения, чем голы)."""
+    model = _fit(matches, ref_date, half_life_days, ridge, max_age_days)
+    if shots_weight > 0:
+        shots = fit_shots(matches, ref_date, half_life_days, ridge, max_age_days)
+        if shots is not None:
+            model = combine(model, shots, shots_weight)
+    return model
+
+
+def fit_shots(matches: pd.DataFrame, ref_date: pd.Timestamp | None = None,
+              half_life_days: float = 240, ridge: float = 2.0, max_age_days: float = 3 * 365) -> Model | None:
+    """Та же модель, но по ударам в створ (колонки hst, ast). None — если данных нет."""
+    if "hst" not in matches or "ast" not in matches:
+        return None
+    df = matches.dropna(subset=["hst", "ast"])
+    if ref_date is None:
+        ref_date = matches["date"].max() + pd.Timedelta(days=1)
+    df = df.assign(hg=df["hst"], ag=df["ast"])
+    try:
+        return _fit(df, ref_date, half_life_days, ridge, max_age_days)
+    except ValueError:
+        return None
+
+
+def combine(goals: Model, shots: Model, a: float) -> Model:
+    """Сила команд: (1-a)·по голам + a·по ударам в створ. Средний уровень голов — из модели по голам."""
+    if a <= 0:
+        return goals
+    att = {t: (1 - a) * v + a * shots.attack[t] if t in shots.attack else v for t, v in goals.attack.items()}
+    dfn = {t: (1 - a) * v + a * shots.defence[t] if t in shots.defence else v for t, v in goals.defence.items()}
+    return Model(teams=goals.teams, attack=att, defence=dfn, intercept=goals.intercept,
+                 home_adv=goals.home_adv, games=goals.games, rho=goals.rho)
+
+
+def _fit(matches: pd.DataFrame, ref_date: pd.Timestamp | None = None,
+         half_life_days: float = 240, ridge: float = 2.0, max_age_days: float = 3 * 365) -> Model:
     """Обучить модель на матчах (колонки date, home, away, hg, ag).
 
     Регуляризация тянет рейтинги к среднему (0), а для новичков лиги (мало матчей) —

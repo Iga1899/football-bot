@@ -37,3 +37,7 @@ API_FOOTBALL_KEY = os.getenv("API_FOOTBALL_KEY", "").strip()  # ключ api-foo
 API_DAILY_LIMIT = int(_float("API_DAILY_LIMIT", 95))            # бесплатный тариф: 100 запросов в сутки
 ODDS_API_KEY = os.getenv("ODDS_API_KEY", "").strip()       # ключ the-odds-api.com (ЛЧ, ЛЕ)
 ODDS_TTL_HOURS = _float("ODDS_TTL_HOURS", 12)                # как часто обновлять коэффициенты ЛЧ/ЛЕ
+
+# Размер ставки: доля критерия Келли и потолок (в долях банка)
+KELLY_FRACTION = _float("KELLY_FRACTION", 0.25)
+MAX_STAKE = _float("MAX_STAKE", 0.03)

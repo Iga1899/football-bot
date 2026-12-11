@@ -19,6 +19,7 @@ import pandas as pd
 import config
 import data
 import service
+import tuning
 import value
 
 log = logging.getLogger(__name__)
@@ -80,9 +81,9 @@ def chats() -> list[int]:
 
 # ---------- запись сигналов ----------
 
-def scan(days: int = 3) -> int:
-    """Пройтись по ближайшим матчам всех лиг и записать новые value-сигналы. Возвращает число новых."""
-    new = 0
+def scan(days: int = 3) -> list[dict]:
+    """Пройтись по ближайшим матчам всех лиг и записать новые value-сигналы. Возвращает новые сигналы."""
+    new: list[dict] = []
     now = datetime.now().isoformat(timespec="seconds")
     with closing(_db()) as c, c:
         for league in data.LEAGUES:
@@ -105,7 +106,7 @@ def scan(days: int = 3) -> int:
                 if r.home not in model.attack or r.away not in model.attack:
                     continue
                 p = model.predict(r.home, r.away)
-                for s in value.signals(p, odds):
+                for s in value.signals(p, odds, w=tuning.weight(league)):
                     if s["kind"] != "value":
                         continue
                     cur = c.execute(
@@ -113,10 +114,32 @@ def scan(days: int = 3) -> int:
                         "odds, p, p_model, p_market, edge, last_odds) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (now, league, r.date.strftime("%Y-%m-%d"), r.home, r.away, s["market"], s["pick"],
                          s["odds"], s["p"], s["p_model"], s["p_market"], s["edge"], s["odds"]))
-                    new += cur.rowcount
+                    if cur.rowcount:
+                        new.append({**s, "league": league, "home": r.home, "away": r.away, "date": r.date,
+                                    "time": getattr(r, "time", "")})
     if new:
-        log.info("Дневник: записано новых сигналов: %d", new)
+        log.info("Дневник: записано новых сигналов: %d", len(new))
     return new
+
+
+def format_new(signals: list[dict]) -> str:
+    """Сообщение о новых сигналах для рассылки."""
+    wd = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"]
+    lines = [f"🔔 <b>Новые сигналы ({len(signals)})</b>"]
+    ordered = sorted(signals, key=lambda s: (s["date"], s["league"]))
+    for s in ordered[:15]:  # не больше 15, чтобы сообщение влезло в лимит Telegram
+        info = data.LEAGUES[s["league"]]
+        t = s.get("time") or ""
+        t = f" {t}" if t and t != "nan" else ""
+        lines += ["", f"✅ <b>{escape(s['home'])} — {escape(s['away'])}</b>",
+                  f"{info.get('short', info['name'])}, {wd[s['date'].weekday()]} {s['date']:%d.%m}{t}",
+                  f"{s['pick']} @ {s['odds']:.2f} — перевес +{s['edge'] * 100:.0f}%, "
+                  f"ставка ~{s['stake'] * 100:.1f}% банка"]
+    if len(ordered) > 15:
+        lines += ["", f"…и ещё {len(ordered) - 15} — смотрите кнопку 💰 Value в нужной лиге."]
+    lines += ["", "<i>Ставка — подсказка в % от вашего игрового банка (¼ Келли, не больше "
+              f"{config.MAX_STAKE * 100:.0f}%). Ставьте только то, что готовы потерять.</i>"]
+    return "\n".join(lines)
 
 
 # ---------- проверка результатов ----------

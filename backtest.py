@@ -7,13 +7,17 @@ import numpy as np
 import pandas as pd
 
 import config
-from model import fit
+from model import combine, fit, fit_shots
 from value import blend, market_probs
 
 MIN_TEAM_GAMES = 8  # не ставим, если у команды мало матчей в выборке (новички лиги)
+SHOTS_GRID = (0.0, 0.25, 0.5, 0.75)  # доля силы команды по ударам в створ (0 — только голы)
 
 
-def run(df: pd.DataFrame, edge: float | None = None, max_odds: float | None = None) -> dict:
+def run(df: pd.DataFrame, edge: float | None = None, max_odds: float | None = None,
+        w: float | None = None) -> dict:
+    """w — вес модели при смешивании с рынком (по умолчанию config.MODEL_WEIGHT)."""
+    w_used = config.MODEL_WEIGHT if w is None else w
     edge = config.VALUE_EDGE if edge is None else edge
     max_odds = config.MAX_ODDS if max_odds is None else max_odds
     df = df.sort_values("date").reset_index(drop=True)
@@ -23,28 +27,41 @@ def run(df: pd.DataFrame, edge: float | None = None, max_odds: float | None = No
         raise ValueError("Мало истории для бэктеста (нужно больше одного сезона)")
     test["week"] = test["date"].dt.to_period("W").dt.start_time
 
+    has_shots = "hst" in df and df["hst"].notna().mean() > 0.8
+    grid = SHOTS_GRID if has_shots else (0.0,)
     records = []
     for week, chunk in test.groupby("week"):
         try:
-            model = fit(df, ref_date=week, half_life_days=config.HALF_LIFE_DAYS)
+            goals = fit(df, ref_date=week, half_life_days=config.HALF_LIFE_DAYS)
         except ValueError:
             continue
+        shots = fit_shots(df, ref_date=week, half_life_days=config.HALF_LIFE_DAYS) if has_shots else None
+        models = {a: combine(goals, shots, a) if shots is not None else goals for a in grid}
         for r in chunk.itertuples():
-            if r.home not in model.attack or r.away not in model.attack:
+            if r.home not in goals.attack or r.away not in goals.attack:
                 continue
-            if min(model.games[r.home], model.games[r.away]) < MIN_TEAM_GAMES:
+            if min(goals.games[r.home], goals.games[r.away]) < MIN_TEAM_GAMES:
                 continue
-            p = model.predict(r.home, r.away)
             res = "H" if r.hg > r.ag else "D" if r.hg == r.ag else "A"
-            records.append({
-                "date": r.date, "res": res, "over": (r.hg + r.ag) >= 3,
-                "pH": p["p_home"], "pD": p["p_draw"], "pA": p["p_away"],
-                "pO": p["p_over25"], "pU": p["p_under25"],
-                "oH": r.oh, "oD": r.od, "oA": r.oa, "oO": r.oo, "oU": r.ou,
-            })
+            row = {"date": r.date, "res": res, "over": (r.hg + r.ag) >= 3,
+                   "oH": r.oh, "oD": r.od, "oA": r.oa, "oO": r.oo, "oU": r.ou}
+            for a, m in models.items():
+                p = m.predict(r.home, r.away)
+                row.update({f"pH{a}": p["p_home"], f"pD{a}": p["p_draw"], f"pA{a}": p["p_away"],
+                            f"pO{a}": p["p_over25"], f"pU{a}": p["p_under25"]})
+            records.append(row)
     if not records:
         raise ValueError("Не удалось построить ни одного прогноза")
     rec = pd.DataFrame(records)
+
+    # Удары в створ: какая доля даёт лучший log loss по 1X2 (сама модель, без рынка)
+    def ll_for(a):
+        pt = rec.apply(lambda x: x[f"p{x['res']}{a}"], axis=1).clip(1e-9)
+        return float(-np.log(pt).mean())
+    shots_ll = {a: ll_for(a) for a in grid}
+    best_a = min(shots_ll, key=shots_ll.get)
+    for k in "HDAOU":
+        rec["p" + k] = rec[f"p{k}{best_a}"]
 
     # Качество вероятностей: log loss модели и рынка (чем меньше, тем лучше)
     p_true = rec.apply(lambda x: x["p" + x["res"]], axis=1).clip(1e-9)
@@ -64,7 +81,7 @@ def run(df: pd.DataFrame, edge: float | None = None, max_odds: float | None = No
     # Смешивание с рынком (как в боте) и подбор лучшего веса модели по log loss
     def mixed(row, pkeys, okeys, w=None):
         mk = market_probs([getattr(row, k) for k in okeys])
-        return blend([getattr(row, k) for k in pkeys], mk, w)
+        return blend([getattr(row, k) for k in pkeys], mk, w_used if w is None else w)
     for x_keys, o_keys, b_keys in [(("pH", "pD", "pA"), ("oH", "oD", "oA"), ("bH", "bD", "bA")),
                                    (("pO", "pU"), ("oO", "oU"), ("bO", "bU"))]:
         vals = [mixed(r, x_keys, o_keys) for r in rec.itertuples()]
@@ -79,7 +96,7 @@ def run(df: pd.DataFrame, edge: float | None = None, max_odds: float | None = No
             pr = np.array([mixed(r, ("pH", "pD", "pA"), ("oH", "oD", "oA"), w) for r in sub.itertuples()])
             scores.append((float(-np.log(pr[np.arange(len(sub)), pos]).mean()), w))
         best_w = min(scores)
-        blended_ll = dict((w, ll) for ll, w in scores).get(config.MODEL_WEIGHT)
+        blended_ll = dict((w, ll) for ll, w in scores).get(round(w_used, 1))
     else:
         blended_ll = None
 
@@ -122,7 +139,8 @@ def run(df: pd.DataFrame, edge: float | None = None, max_odds: float | None = No
                      real_over_recent=float(recent["over"].mean()))
 
     return {
-        "calib": calib, "best_w": best_w, "blended_ll": blended_ll,
+        "calib": calib, "best_w": best_w, "blended_ll": blended_ll, "w_used": w_used,
+        "shots": best_a, "shots_ll": shots_ll if has_shots else None,
         "from": rec["date"].min(), "to": rec["date"].max(), "matches": len(rec),
         "model_ll": model_ll_same, "market_ll": market_ll,
         "accuracy": float((rec[["pH", "pD", "pA"]].idxmax(axis=1).str[1] == rec["res"]).mean()),

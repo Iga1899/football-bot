@@ -12,6 +12,7 @@ from html import escape
 import pandas as pd
 
 import backtest
+import tuning
 import value
 from aliases import ALIASES, translit
 
@@ -79,9 +80,19 @@ def get(league: str) -> tuple[Model, pd.DataFrame]:
         except data.DataError as exc:
             raise UserError(str(exc)) from exc
         model = fit(df, ref_date=pd.Timestamp.now().normalize() + pd.Timedelta(days=1),
-                    half_life_days=config.HALF_LIFE_DAYS)
+                    half_life_days=config.HALF_LIFE_DAYS, shots_weight=tuning.shots(league))
         _models[league] = (time.time(), model, df)
         return model, df
+
+
+def forget(league: str) -> None:
+    """Сбросить кэш модели лиги (после новой настройки) и зависящей от неё модели еврокубков."""
+    import crossleague
+    with _lock:
+        for lg in (league, "ucl", "uel", "euro"):
+            _models.pop(lg, None)
+            _backtests.pop(lg, None)
+        crossleague.reset()
 
 
 def _current_teams(model: Model, df: pd.DataFrame) -> list[str]:
@@ -220,8 +231,8 @@ def _odds(o) -> str:
     return f"{o:.2f}" if o == o and o is not None else "—"  # o == o — проверка на NaN
 
 
-def _value_lines(p: dict, odds: dict) -> list[str]:
-    return [value.describe(x) for x in value.signals(p, odds)]
+def _value_lines(p: dict, odds: dict, league: str) -> list[str]:
+    return [value.describe(x) for x in value.signals(p, odds, w=tuning.weight(league))]
 
 
 def _form(df: pd.DataFrame, team: str, n: int = 5) -> list[str]:
@@ -240,7 +251,8 @@ def _form_short(df: pd.DataFrame, team: str, n: int = 5) -> str:
     return "".join(s[0] for s in _form(df, team, n))
 
 
-def format_prediction(p: dict, df: pd.DataFrame, model: Model, odds: dict | None = None) -> str:
+def format_prediction(p: dict, df: pd.DataFrame, model: Model, odds: dict | None = None,
+                      league: str = "") -> str:
     h, a = escape(p["home"]), escape(p["away"])
     lines = [
         f"<b>{h} — {a}</b>",
@@ -256,7 +268,7 @@ def format_prediction(p: dict, df: pd.DataFrame, model: Model, odds: dict | None
     if odds and any(v == v and v is not None for v in odds.values()):
         lines += ["", "Коэф. рынка: П1 {} · Х {} · П2 {} · ТБ {} · ТМ {}".format(
             *(_odds(odds.get(k)) for k in ("oh", "od", "oa", "oo", "ou")))]
-        vals = _value_lines(p, odds)
+        vals = _value_lines(p, odds, league)
         lines += (vals if vals else ["Value-ставок нет."])
     if not df.empty:
         lines += ["", f"Форма {h}: {_form_short(df, p['home'])}   {a}: {_form_short(df, p['away'])}"]
@@ -324,7 +336,7 @@ def predict(league: str, home_q: str, away_q: str,
         parts = [f"{escape(t)} ослаблены на {x}%" for t, x in ((home, adj[0]), (away, adj[1])) if x]
         adj_note = "🔧 <b>Ваша поправка:</b> " + ", ".join(parts) + "\n"
     text = (f"🏆 {data.LEAGUES[league]['name']}\n" + adj_note + stale_note(df) +
-            format_prediction(model.predict(home, away), df, model, odds))
+            format_prediction(model.predict(home, away), df, model, odds, league))
     if data.LEAGUES[league]["type"] == "elo":
         text = text.replace("\n", "\n<i>Прогноз по рейтингу ClubElo (текущая сила команд).</i>\n", 1)
     elif data.LEAGUES[league]["type"] == "cross":
@@ -433,7 +445,7 @@ def matches(league: str, days: int = 7, only_value: bool = False) -> tuple[str, 
             continue
         p = model.predict(r.home, r.away)
         odds = {"oh": r.oh, "od": r.od, "oa": r.oa, "oo": r.oo, "ou": r.ou}
-        vals = _value_lines(p, odds)
+        vals = _value_lines(p, odds, league)
         if only_value and not any(v.startswith("✅") for v in vals):
             continue
         shown += 1
@@ -584,7 +596,7 @@ def text_backtest(league: str) -> str:
     if df.empty:
         raise UserError("Для еврокубков и лиг по рейтингу ClubElo бэктест недоступен: нет истории матчей с коэффициентами.")
     try:
-        r = backtest.run(df)
+        r = tuning.tune(league, df)
     except ValueError as exc:
         raise UserError(str(exc)) from exc
 
@@ -603,8 +615,15 @@ def text_backtest(league: str) -> str:
         better = "лучше" if r["model_ll"] < r["market_ll"] else "хуже"
         lines.append(f"Log loss: модель {r['model_ll']:.4f}, букмекеры {r['market_ll']:.4f} "
                      f"→ модель {better} рынка")
+    if r.get("shots_ll"):
+        ll0 = r["shots_ll"][0.0]
+        if r["shots"] > 0:
+            lines.append(f"Удары в створ улучшают модель: доля {r['shots']:.0%}, log loss "
+                         f"{ll0:.4f} → {r['shots_ll'][r['shots']]:.4f}")
+        else:
+            lines.append("Удары в створ модель не улучшают — считаем только по голам")
     if r.get("blended_ll") is not None:
-        lines.append(f"Смесь модели и рынка (вес модели {config.MODEL_WEIGHT:.0%}): log loss {r['blended_ll']:.4f}")
+        lines.append(f"Смесь модели и рынка (вес модели {r['w_used']:.0%}): log loss {r['blended_ll']:.4f}")
     if r.get("best_w"):
         ll, w = r["best_w"]
         lines.append(f"Лучший вес модели на истории: {w:.0%} (log loss {ll:.4f})" +
@@ -621,6 +640,10 @@ def text_backtest(league: str) -> str:
         f"Ставки по 1 ед. при перевесе ≥{r['edge'] * 100:.0f}% после смешивания с рынком (коэф. закрытия):",
         line("1X2", r["x2"]),
         line("Тотал 2.5", r["ou"]),
+        "",
+        f"<b>Бот теперь использует в этой лиге:</b> вес модели {tuning.weight(league):.0%}, "
+        f"удары в створ {tuning.shots(league):.0%}"
+        + (" — модель не лучше рынка, value-сигналов в этой лиге не будет." if tuning.weight(league) == 0 else "."),
         "",
         "<i>Модель обучалась только на матчах до каждой недели — как было бы в реальности. "
         "Небольшой плюс на истории ещё не гарантия плюса в будущем.</i>",

@@ -151,3 +151,9 @@ def map_team(name: str, pool: list[str]) -> str | None:
         return None  # неоднозначно (например, «Inter Milan»: Inter или Milan?) — лучше пропустить
     return ranked[0]
 
+
+def reset() -> None:
+    """Сбросить кэш (после перенастройки лиг)."""
+    global _cache
+    with _lock:
+        _cache = None

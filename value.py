@@ -40,8 +40,17 @@ def blend(p_model: list[float], p_market: list[float] | None, w: float | None = 
     return [x / s for x in mix]
 
 
-def signals(p: dict, odds: dict, edge: float | None = None) -> list[dict]:
-    """Все исходы с перевесом. kind: 'value' — сигнал, 'warn' — подозрительно большое расхождение."""
+def stake(p: float, odds: float) -> float:
+    """Размер ставки в долях банка: четверть критерия Келли, не больше MAX_STAKE."""
+    if odds <= 1:
+        return 0.0
+    kelly = (p * odds - 1) / (odds - 1)
+    return max(0.0, min(config.MAX_STAKE, config.KELLY_FRACTION * kelly))
+
+
+def signals(p: dict, odds: dict, edge: float | None = None, w: float | None = None) -> list[dict]:
+    """Все исходы с перевесом. kind: 'value' — сигнал, 'warn' — подозрительно большое расхождение.
+    w — вес модели при смешивании с рынком (свой для каждой лиги, см. tuning.py)."""
     edge = config.VALUE_EDGE if edge is None else edge
     out = []
     for market, outcomes in MARKETS:
@@ -50,12 +59,12 @@ def signals(p: dict, odds: dict, edge: float | None = None) -> list[dict]:
         if mk is None:
             continue
         pm = [p[pk] for _, pk, _ in outcomes]
-        pb = blend(pm, mk)
+        pb = blend(pm, mk, w)
         for (name, _, _), o, m, k, b in zip(outcomes, o_list, pm, mk, pb):
             e = b * o - 1
             raw = m * o - 1
             base = {"market": market, "pick": name, "odds": float(o), "p_model": m, "p_market": k,
-                    "p": b, "edge": e}
+                    "p": b, "edge": e, "stake": stake(b, float(o))}
             if raw > config.MAX_EDGE:
                 out.append({**base, "kind": "warn"})
             elif e >= edge and o <= config.MAX_ODDS:
@@ -69,4 +78,4 @@ def describe(s: dict) -> str:
         return (f"⚠️ {s['pick']} @ {s['odds']:.2f}: модель {pct(s['p_model'])}, рынок {pct(s['p_market'])} — "
                 "слишком большое расхождение, вероятнее ошибка модели")
     return (f"✅ {s['pick']} @ {s['odds']:.2f} — модель {pct(s['p_model'])}, рынок {pct(s['p_market'])}, "
-            f"итог {pct(s['p'])}, перевес +{s['edge'] * 100:.0f}%")
+            f"итог {pct(s['p'])}, перевес +{s['edge'] * 100:.0f}%, ставка ~{s['stake'] * 100:.1f}% банка")
