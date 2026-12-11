@@ -62,6 +62,16 @@ ODDS_PRE = {
 }
 
 
+# Ранние коэффициенты (за 1–3 дня до матча, без закрытия) — для бэктеста «как бот ставит на самом деле»
+ODDS_EARLY = {
+    "eh": ["AvgH", "BbAvH", "B365H", "PSH"],
+    "ed": ["AvgD", "BbAvD", "B365D", "PSD"],
+    "ea": ["AvgA", "BbAvA", "B365A", "PSA"],
+    "eo": ["Avg>2.5", "BbAv>2.5", "B365>2.5", "P>2.5"],
+    "eu": ["Avg<2.5", "BbAv<2.5", "B365<2.5", "P<2.5"],
+}
+
+
 class DataError(Exception):
     pass
 
@@ -139,6 +149,9 @@ def _normalize(df: pd.DataFrame, odds_map: dict[str, list[str]], with_goals: boo
         out["ast"] = pd.to_numeric(df["AST"], errors="coerce") if "AST" in df.columns else np.nan
     for key, cands in odds_map.items():
         out[key] = _pick(df, cands)
+    if with_goals:
+        for key, cands in ODDS_EARLY.items():
+            out[key] = _pick(df, cands)
     out = out.dropna(subset=["date"])
     out = out[(out["home"] != "nan") & (out["away"] != "nan") & (out["home"] != "")]
     if with_goals:

@@ -80,15 +80,43 @@ NEWCOMER_RIDGE = 15.0    # сила априорного мнения (≈ 10-12
 
 def fit(matches: pd.DataFrame, ref_date: pd.Timestamp | None = None,
         half_life_days: float = 240, ridge: float = 2.0, max_age_days: float = 3 * 365,
-        shots_weight: float = 0.0) -> Model:
+        shots_weight: float = 0.0, level_half_life: float | None = None) -> Model:
     """Модель по голам; при shots_weight > 0 сила команд частично берётся из ударов в створ
-    (они меньше зависят от везения, чем голы)."""
+    (они меньше зависят от везения, чем голы). level_half_life — подстройка среднего уровня
+    голов в лиге по свежим матчам (полураспад в днях; None — выключено)."""
     model = _fit(matches, ref_date, half_life_days, ridge, max_age_days)
     if shots_weight > 0:
         shots = fit_shots(matches, ref_date, half_life_days, ridge, max_age_days)
         if shots is not None:
             model = combine(model, shots, shots_weight)
+    if level_half_life:
+        model = adjust_level(model, matches, ref_date, level_half_life)
     return model
+
+
+LEVEL_PRIOR_GAMES = 60  # сила «недоверия» к свежему уровню голов (в эффективных матчах)
+
+
+def adjust_level(model: Model, matches: pd.DataFrame, ref_date: pd.Timestamp | None,
+                 half_life: float) -> Model:
+    """Сдвинуть средний уровень голов так, чтобы модель совпадала со свежими матчами.
+    Сила команд не меняется — только общий уровень (влияет в основном на тоталы)."""
+    if ref_date is None:
+        ref_date = matches["date"].max() + pd.Timedelta(days=1)
+    df = matches[(matches["date"] < ref_date) & (matches["date"] >= ref_date - pd.Timedelta(days=365))]
+    df = df[df["home"].isin(model.attack) & df["away"].isin(model.attack)]
+    if len(df) < 30:
+        return model
+    age = (ref_date - df["date"]).dt.days.to_numpy(float)
+    w = np.power(0.5, age / half_life)
+    pred = np.array([sum(model.expected_goals(h, a)) for h, a in zip(df["home"], df["away"])])
+    actual = (df["hg"] + df["ag"]).to_numpy(float)
+    ratio = (w * actual).sum() / max((w * pred).sum(), 1e-9)
+    n_eff = w.sum()
+    shift = math.log(max(ratio, 1e-3)) * n_eff / (n_eff + LEVEL_PRIOR_GAMES)
+    return Model(teams=model.teams, attack=model.attack, defence=model.defence,
+                 intercept=model.intercept + shift, home_adv=model.home_adv,
+                 games=model.games, rho=model.rho)
 
 
 def fit_shots(matches: pd.DataFrame, ref_date: pd.Timestamp | None = None,

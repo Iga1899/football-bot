@@ -2,7 +2,10 @@
 
 Для лиги подбираются:
   w     — вес модели при смешивании с рынком (0 — модель ничего не добавляет, сигналов не будет);
-  shots — доля силы команд по ударам в створ (0 — только по голам).
+  shots — доля силы команд по ударам в створ (0 — только по голам);
+  level — подстройка среднего уровня голов по свежим матчам (полураспад в днях, 0 — выключено).
+Вес w подбирается на ранних коэффициентах (за 1–3 дня до матча) — так бот ставит на самом деле;
+если их нет — на коэффициентах закрытия.
 Результат хранится в data/tuning.json и пересчитывается раз в неделю.
 """
 from __future__ import annotations
@@ -41,6 +44,10 @@ def shots(league: str) -> float:
     return float(get(league).get("shots", 0.0))
 
 
+def level(league: str) -> float:
+    return float(get(league).get("level", 0))
+
+
 def tune(league: str, df=None) -> dict:
     """Прогнать бэктест лиги, сохранить подобранные w и shots. Возвращает результат бэктеста."""
     import backtest
@@ -48,14 +55,18 @@ def tune(league: str, df=None) -> dict:
     if df is None:
         df = data.load_results(league)
     r = backtest.run(df, w=weight(league))
-    entry = {"updated": time.time(), "matches": r["matches"], "model_ll": r["model_ll"],
-             "market_ll": r["market_ll"], "best_ll": r["best_w"][0] if r.get("best_w") else None,
-             "roi_1x2": r["x2"]["roi"], "bets_1x2": r["x2"]["bets"],
-             "roi_ou": r["ou"]["roi"], "bets_ou": r["ou"]["bets"]}
+    src = r["early"] or {"model_ll": r["model_ll"], "market_ll": r["market_ll"], "best_w": r["best_w"],
+                         "x2": r["x2"], "ou": r["ou"]}
+    entry = {"updated": time.time(), "matches": r["matches"], "odds": "early" if r["early"] else "close",
+             "model_ll": src["model_ll"], "market_ll": src["market_ll"],
+             "best_ll": src["best_w"][0] if src.get("best_w") else None,
+             "roi_1x2": src["x2"]["roi"], "bets_1x2": src["x2"]["bets"],
+             "roi_ou": src["ou"]["roi"], "bets_ou": src["ou"]["bets"]}
     if r["matches"] >= MIN_MATCHES:
-        if r.get("best_w"):
-            entry["w"] = min(MAX_W, r["best_w"][1])
+        if src.get("best_w"):
+            entry["w"] = min(MAX_W, src["best_w"][1])
         entry["shots"] = r["shots"]
+        entry["level"] = r["level"]
     with _lock:
         all_ = _load()
         all_[league] = entry
@@ -75,7 +86,7 @@ def tune_stale() -> int:
         if info["type"] != "main":
             continue
         cur = get(league)
-        if time.time() - cur.get("updated", 0) < STALE_DAYS * 86400 and "model_ll" in cur:
+        if time.time() - cur.get("updated", 0) < STALE_DAYS * 86400 and "odds" in cur:
             continue
         try:
             tune(league)
@@ -95,7 +106,7 @@ def summary() -> str:
             continue
         e = get(league)
         name = info.get("short", info["name"].split(" — ")[-1])
-        if "model_ll" not in e:
+        if "odds" not in e:
             rows.append(f"⏳ <b>{escape(name)}</b>: ещё не посчитано")
             continue
         w = e.get("w", config.MODEL_WEIGHT)
@@ -109,11 +120,12 @@ def summary() -> str:
             bets.append(f"1X2 {e['bets_1x2']} ст., ROI {e['roi_1x2'] * 100:+.0f}%")
         if e.get("bets_ou"):
             bets.append(f"ТБ/ТМ {e['bets_ou']} ст., ROI {e['roi_ou'] * 100:+.0f}%")
-        rows.append(f"{mark} <b>{escape(name)}</b>: вес модели {w:.0%}, удары {e.get('shots', 0):.0%}{gap}"
+        lv = ", уровень голов по свежим матчам" if e.get("level") else ""
+        rows.append(f"{mark} <b>{escape(name)}</b>: вес модели {w:.0%}, удары {e.get('shots', 0):.0%}{lv}{gap}"
                     + (f"\n     {'; '.join(bets)}" if bets else ""))
     return "\n".join([
-        "<b>⚙️ Настройки по лигам</b> (по бэктесту, пересчёт раз в неделю)",
+        "<b>⚙️ Настройки по лигам</b> (по бэктесту на ранних коэффициентах, пересчёт раз в неделю)",
         "<i>🟢 модель заметно помогает (выигрыш ≥ 2) · 🟡 чуть-чуть · ⚪ не лучше рынка — сигналов не будет.\n"
         "«Выигрыш у рынка» — насколько смесь точнее одних коэффициентов (log loss × 1000; больше — лучше).</i>",
         "", *rows,
-        "", "<i>ROI — на исторических коэффициентах закрытия; это проверка, а не обещание прибыли.</i>"])
+        "", "<i>ROI — на исторических ранних коэффициентах (за 1–3 дня до матча); это проверка, а не обещание прибыли.</i>"])

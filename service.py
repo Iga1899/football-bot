@@ -80,7 +80,8 @@ def get(league: str) -> tuple[Model, pd.DataFrame]:
         except data.DataError as exc:
             raise UserError(str(exc)) from exc
         model = fit(df, ref_date=pd.Timestamp.now().normalize() + pd.Timedelta(days=1),
-                    half_life_days=config.HALF_LIFE_DAYS, shots_weight=tuning.shots(league))
+                    half_life_days=config.HALF_LIFE_DAYS, shots_weight=tuning.shots(league),
+                    level_half_life=tuning.level(league) or None)
         _models[league] = (time.time(), model, df)
         return model, df
 
@@ -606,15 +607,27 @@ def text_backtest(league: str) -> str:
         return (f"{name}: {b['bets']} ставок, угадано {b['wins']} ({b['wins'] / b['bets'] * 100:.0f}%), "
                 f"прибыль {b['profit']:+.1f} ед., ROI <b>{b['roi'] * 100:+.1f}%</b>")
 
+    def market_block(title, m):
+        if not m:
+            return [f"<b>{title}:</b> нет данных"]
+        out = [f"<b>{title}</b> ({m.get('n', r['matches'])} матчей):"]
+        better = "лучше" if m["model_ll"] < m["market_ll"] else "хуже"
+        out.append(f"  log loss: модель {m['model_ll']:.4f}, букмекеры {m['market_ll']:.4f} → модель {better}")
+        if m.get("best_w"):
+            ll, w = m["best_w"]
+            gain = (m["market_ll"] - ll) * 1000
+            out.append(f"  лучший вес модели {w:.0%}" + (f", выигрыш у рынка {gain:.1f}" if w else
+                                                       " — модель ничего не добавляет"))
+        out += ["  " + line("1X2", m["x2"]), "  " + line("Тотал 2.5", m["ou"])]
+        return out
+
+    close = {"model_ll": r["model_ll"], "market_ll": r["market_ll"], "best_w": r["best_w"],
+             "x2": r["x2"], "ou": r["ou"]} if r["market_ll"] is not None else None
     lines = [
         f"<b>Бэктест — {data.LEAGUES[league]['name']}</b>",
         f"Период: {r['from']:%d.%m.%Y} — {r['to']:%d.%m.%Y}, матчей: {r['matches']}",
         f"Исход угадан (самый вероятный): {r['accuracy'] * 100:.1f}%",
     ]
-    if r["market_ll"] is not None:
-        better = "лучше" if r["model_ll"] < r["market_ll"] else "хуже"
-        lines.append(f"Log loss: модель {r['model_ll']:.4f}, букмекеры {r['market_ll']:.4f} "
-                     f"→ модель {better} рынка")
     if r.get("shots_ll"):
         ll0 = r["shots_ll"][0.0]
         if r["shots"] > 0:
@@ -622,12 +635,12 @@ def text_backtest(league: str) -> str:
                          f"{ll0:.4f} → {r['shots_ll'][r['shots']]:.4f}")
         else:
             lines.append("Удары в створ модель не улучшают — считаем только по голам")
-    if r.get("blended_ll") is not None:
-        lines.append(f"Смесь модели и рынка (вес модели {r['w_used']:.0%}): log loss {r['blended_ll']:.4f}")
-    if r.get("best_w"):
-        ll, w = r["best_w"]
-        lines.append(f"Лучший вес модели на истории: {w:.0%} (log loss {ll:.4f})" +
-                     (" — модель ничего не добавляет к рынку" if w == 0 else ""))
+    lv = r["level_ll"]
+    if r["level"]:
+        lines.append(f"Подстройка уровня голов по свежим матчам помогает тоталам: log loss "
+                     f"{lv[0]:.4f} → {lv[r['level']]:.4f}")
+    else:
+        lines.append("Подстройка уровня голов по свежим матчам тоталам не помогает")
     c = r["calib"]
     lines.append(f"Тотал больше 2.5: модель {c['model_over'] * 100:.0f}%, "
                  + (f"рынок {c['market_over'] * 100:.0f}%, " if c["market_over"] is not None else "")
@@ -637,12 +650,13 @@ def text_backtest(league: str) -> str:
                      f"на самом деле {c['real_over_recent'] * 100:.0f}%")
     lines += [
         "",
-        f"Ставки по 1 ед. при перевесе ≥{r['edge'] * 100:.0f}% после смешивания с рынком (коэф. закрытия):",
-        line("1X2", r["x2"]),
-        line("Тотал 2.5", r["ou"]),
+        f"<i>Ставки по 1 ед. при перевесе ≥{r['edge'] * 100:.0f}%, вес модели {r['w_used']:.0%}:</i>",
+        *market_block("Против ранних коэффициентов (за 1–3 дня до матча — так ставит бот)", r["early"]),
+        *market_block("Против коэффициентов закрытия (самая точная линия)", close),
         "",
         f"<b>Бот теперь использует в этой лиге:</b> вес модели {tuning.weight(league):.0%}, "
         f"удары в створ {tuning.shots(league):.0%}"
+        + (", подстройка уровня голов" if tuning.level(league) else "")
         + (" — модель не лучше рынка, value-сигналов в этой лиге не будет." if tuning.weight(league) == 0 else "."),
         "",
         "<i>Модель обучалась только на матчах до каждой недели — как было бы в реальности. "
