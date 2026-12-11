@@ -1,7 +1,7 @@
 """The Odds API (the-odds-api.com): расписание и коэффициенты Лиги чемпионов, Лиги Европы (и др.).
 
 Бесплатный тариф — 500 «кредитов» в месяц; запрос коэффициентов (1X2 + тоталы, регион eu) стоит 2.
-Поэтому всё кэшируется (ODDS_TTL_HOURS, по умолчанию 12 ч) — это ~360 кредитов в месяц на 3 турнира.
+Поэтому всё кэшируется: коэффициенты на ODDS_TTL_HOURS (12 ч), результаты на 24 ч — около 360 кредитов в месяц на ЛЧ+ЛЕ.
 Без ключа (ODDS_API_KEY в .env) модуль выключен.
 """
 from __future__ import annotations
@@ -105,7 +105,7 @@ def events(sport: str) -> pd.DataFrame:
 
 def scores(sport: str) -> pd.DataFrame:
     """Результаты матчей за последние 3 дня."""
-    data = _call(f"{sport}/scores", {"daysFrom": 3, "dateFormat": "iso"}, f"{sport}_scores.json", 12)
+    data = _call(f"{sport}/scores", {"daysFrom": 3, "dateFormat": "iso"}, f"{sport}_scores.json", 24)
     rows = []
     for e in data:
         if not e.get("completed") or not e.get("scores"):
