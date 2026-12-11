@@ -97,10 +97,25 @@ def kb_teams(league: str, teams: list[str]) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(rows)
 
 
-def kb_prediction(league: str, home: str, away: str) -> InlineKeyboardMarkup:
+ADJ_STEP, ADJ_MAX = 10, 50
+
+
+def kb_prediction(league: str, home: str, away: str, adj: tuple[int, int] = (0, 0)) -> InlineKeyboardMarkup:
     btns = [InlineKeyboardButton(f"📋 {t}", callback_data=d)
             for t in (home, away) if (d := cb("t", league, t))]
-    return InlineKeyboardMarkup([btns, [InlineKeyboardButton("⚽ Все матчи лиги", callback_data=cb("m", league))]])
+    rows = [btns]
+    # поправка на составы/травмы: каждое нажатие ослабляет команду ещё на 10%
+    hx, ax = adj
+    fix = [InlineKeyboardButton(label, callback_data=d) for label, new in (
+        (f"🔻 Хозяева −{hx + ADJ_STEP}%", (hx + ADJ_STEP, ax)),
+        (f"🔻 Гости −{ax + ADJ_STEP}%", (hx, ax + ADJ_STEP)),
+    ) if max(new) <= ADJ_MAX and (d := cb("a", league, home, away, f"{new[0]}/{new[1]}"))]
+    if fix:
+        rows.append(fix)
+    if any(adj) and (d := cb("a", league, home, away, "0/0")):
+        rows.append([InlineKeyboardButton("↩️ Без поправки", callback_data=d)])
+    rows.append([InlineKeyboardButton("⚽ Все матчи лиги", callback_data=cb("m", league))])
+    return InlineKeyboardMarkup(rows)
 
 
 # ---------- общее ----------
@@ -118,6 +133,7 @@ HELP = """<b>Футбольный бот-аналитик</b> ⚽
 
 Прогноз на любую пару — просто напишите: <b>Арсенал - Челси</b> или <b>Inter - Milan</b>.
 Лигу бот определит сам.
+Под прогнозом есть кнопки 🔻 — ослабить хозяев или гостей на 10% за нажатие, если у команды травмы или нет основных игроков (составы смотрите на любом сайте).
 
 <i>Прогнозы — это вероятности, а не гарантия. Букмекер всегда в плюсе на дистанции,
 ставьте только то, что готовы потерять.</i>"""
@@ -217,9 +233,9 @@ async def do_rating(update, league):
     await run_job(update, build, keyboard=lambda r: kb_teams(league, r[1]))
 
 
-async def do_predict(update, league, home, away):
-    await run_job(update, service.predict, league, home, away,
-                  keyboard=lambda r: kb_prediction(r[1], r[2], r[3]))
+async def do_predict(update, league, home, away, adj=(0, 0)):
+    await run_job(update, service.predict, league, home, away, adj,
+                  keyboard=lambda r: kb_prediction(r[1], r[2], r[3], r[4]))
 
 
 async def do_team(update, league, query):
@@ -390,6 +406,12 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await do_matches(update, parts[1], kind == "v")
     elif kind == "p" and len(parts) == 4:
         await do_predict(update, parts[1], parts[2], parts[3])
+    elif kind == "a" and len(parts) == 5:  # ручная поправка на составы/травмы
+        try:
+            hx, ax = (max(0, min(int(x), 90)) for x in parts[4].split("/"))
+        except ValueError:
+            return
+        await do_predict(update, parts[1], parts[2], parts[3], (hx, ax))
     elif kind == "t" and len(parts) == 3:
         await do_team(update, parts[1], parts[2])
 

@@ -283,8 +283,23 @@ def text_predict(league: str, home_q: str, away_q: str) -> str:
     return predict(league, home_q, away_q)[0]
 
 
-def predict(league: str, home_q: str, away_q: str) -> tuple[str, str, str, str]:
-    """Прогноз: (текст, лига, хозяева, гости)."""
+def adjust(model: Model, home: str, away: str, adj: tuple[int, int]) -> Model:
+    """Ручная поправка на составы/травмы: команда ослаблена на x% (по соотношению голов).
+    Половина — меньше забивает, половина — больше пропускает."""
+    import dataclasses
+    import math
+    att, dfn = dict(model.attack), dict(model.defence)
+    for team, x in ((home, adj[0]), (away, adj[1])):
+        if x:
+            shift = -math.log(1 - min(x, 90) / 100)
+            att[team] -= shift / 2
+            dfn[team] += shift / 2
+    return dataclasses.replace(model, attack=att, defence=dfn)
+
+
+def predict(league: str, home_q: str, away_q: str,
+            adj: tuple[int, int] = (0, 0)) -> tuple[str, str, str, str, tuple[int, int]]:
+    """Прогноз: (текст, лига, хозяева, гости, поправка). adj — ослабление хозяев/гостей в %."""
     league, (home, away) = find_league([home_q, away_q], league)
     model, df = get(league)
     if home == away:
@@ -303,7 +318,12 @@ def predict(league: str, home_q: str, away_q: str) -> tuple[str, str, str, str]:
             league = lg
             model, df = get(lg)
             break
-    text = (f"🏆 {data.LEAGUES[league]['name']}\n" + stale_note(df) +
+    adj_note = ""
+    if any(adj):
+        model = adjust(model, home, away, adj)
+        parts = [f"{escape(t)} ослаблены на {x}%" for t, x in ((home, adj[0]), (away, adj[1])) if x]
+        adj_note = "🔧 <b>Ваша поправка:</b> " + ", ".join(parts) + "\n"
+    text = (f"🏆 {data.LEAGUES[league]['name']}\n" + adj_note + stale_note(df) +
             format_prediction(model.predict(home, away), df, model, odds))
     if data.LEAGUES[league]["type"] == "elo":
         text = text.replace("\n", "\n<i>Прогноз по рейтингу ClubElo (текущая сила команд).</i>\n", 1)
@@ -318,7 +338,7 @@ def predict(league: str, home_q: str, away_q: str) -> tuple[str, str, str, str]:
         text += _elo_line(league, home, away)
     if kickoff is not None:
         text += _api_block(league, kickoff, home, away)
-    return text, league, home, away
+    return text, league, home, away, adj
 
 
 def _elo_line(league: str, home: str, away: str) -> str:
