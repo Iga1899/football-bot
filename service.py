@@ -387,6 +387,8 @@ def _api_block(league: str, kickoff, home: str, away: str) -> str:
                 lines.append(f"{m['date']:%d.%m.%Y} {escape(m['home'])} {m['hg']}:{m['ag']} {escape(m['away'])}")
         return "\n".join(lines)
     except apifootball.ApiError as exc:
+        if str(exc).startswith(apifootball.PLAN_MSG):  # бесплатный тариф: не повторяем это под каждым прогнозом
+            return ""
         return f"\n\nℹ️ {escape(str(exc))}"
 
 
