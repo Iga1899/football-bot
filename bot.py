@@ -220,6 +220,10 @@ async def predict_from_text(update, league: str, text: str) -> bool:
     parts = SPLIT_RE.split(text.strip(), maxsplit=1)
     if len(parts) != 2 and "-" in text:
         parts = text.split("-", 1)
+    if len(parts) != 2 and len(text.split()) >= 2:  # «милан наполи» без дефиса
+        pair = await asyncio.to_thread(service.guess_pair, text, league)
+        if pair:
+            parts = list(pair)
     if len(parts) != 2 or not parts[0].strip() or not parts[1].strip():
         return False
     await do_predict(update, league, parts[0].strip(), parts[1].strip())

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import difflib
+import re
 import threading
 import time
 from html import escape
@@ -10,6 +11,13 @@ import pandas as pd
 
 import backtest
 from aliases import ALIASES, translit
+
+_EN2RU = str.maketrans("qwertyuiop[]asdfghjkl;'zxcvbnm,.`", "йцукенгшщзхъфывапролджэячсмитьбюё")
+
+
+def fix_layout(text: str) -> str:
+    """Текст, набранный в английской раскладке вместо русской: vbkfy -> милан."""
+    return text.lower().translate(_EN2RU)
 import config
 import data
 from model import Model, fit
@@ -62,18 +70,27 @@ def resolve_team(model: Model, df: pd.DataFrame, query: str, strict: bool = Fals
     q = " ".join(query.strip().lower().replace("ё", "е").split())
     teams = model.teams
     low = {t.lower(): t for t in teams}
-    if q in low:
-        return low[q]
-    if q in ALIASES:
-        for cand in ALIASES[q]:
-            if cand.lower() in low:
-                return low[cand.lower()]
-        raise UserError(f"«{escape(query)}» ({escape(ALIASES[q][0])}) нет в этой лиге. "
-                        "Укажите лигу: /predict laliga Реал - Барселона, или /league")
+    # варианты запроса: как есть и «не в той раскладке» (vbkfy -> милан)
+    variants = [q]
+    if re.search(r"[a-z]", q):
+        variants.append(fix_layout(q))
+    alias_miss = None
+    for v in variants:
+        if v in low:
+            return low[v]
+        if v in ALIASES:
+            for cand in ALIASES[v]:
+                if cand.lower() in low:
+                    return low[cand.lower()]
+            alias_miss = alias_miss or v
+        if any("а" <= ch <= "я" for ch in v):
+            t = translit(v)
+            if t in low:
+                return low[t]
+    if alias_miss:
+        raise UserError(f"«{escape(query)}» ({escape(ALIASES[alias_miss][0])}) нет в этой лиге.")
     if any("а" <= ch <= "я" for ch in q):
         q = translit(q)
-        if q in low:
-            return low[q]
     current = _current_teams(model, df)
     if strict:
         starts = [t for t in current if t.lower().startswith(q)] if len(q) >= 3 else []
@@ -123,6 +140,20 @@ def find_league(queries: list[str], preferred: str) -> tuple[str, list[str]]:
     for q in queries:  # покажем понятную ошибку по первой ненайденной команде
         resolve_team(model, df, q)
     raise UserError("Не нашёл эти команды ни в одной лиге. Список команд: /teams")
+
+
+def guess_pair(text: str, league: str) -> tuple[str, str] | None:
+    """«милан наполи» без дефиса: пробуем разрезать по каждому пробелу."""
+    words = text.split()
+    for i in range(1, len(words)):
+        a, b = " ".join(words[:i]), " ".join(words[i:])
+        try:
+            _, (h, w) = find_league([a, b], league)
+        except UserError:
+            continue
+        if h != w:
+            return a, b
+    return None
 
 
 def pct(p: float) -> str:
