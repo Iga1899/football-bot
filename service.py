@@ -398,18 +398,20 @@ def _market_only(league: str, days: int) -> str | None:
     """Запасной режим, когда рейтинг ClubElo недоступен: вероятности по линии букмекеров."""
     import oddsapi
     from value import market_probs
+    name = data.LEAGUES[league]["name"]
+    head = f"⚠️ {name}: рейтинг ClubElo недоступен с сервера."
     if not oddsapi.enabled():
-        return None
+        return head + "\nЗапасной режим (линия букмекеров) не работает: не вписан ключ The Odds API (ODDS_API_KEY)."
     try:
         ev = oddsapi.events(data.LEAGUES[league]["odds_sport"])
-    except oddsapi.OddsError:
-        return None
-    if ev.empty:
-        return None
+    except oddsapi.OddsError as exc:
+        return head + f"\nThe Odds API тоже не ответил: {escape(str(exc))}"
     today = pd.Timestamp(datetime.now().date())
-    ev = ev[(ev["date"] >= today) & (ev["date"] <= today + pd.Timedelta(days=days))]
+    if not ev.empty:
+        ev = ev[(ev["date"] >= today) & (ev["date"] <= today + pd.Timedelta(days=days))]
     if ev.empty:
-        return None
+        return (head + f"\nКлюч The Odds API работает ✅, но букмекеры не дают линию на матчи "
+                f"в ближайшие {days} дн. — похоже, у турнира перерыв.")
     out = [f"<b>{data.LEAGUES[league]['name']}</b> — ближайшие матчи",
            "⚠️ Рейтинг ClubElo сейчас недоступен, поэтому вероятности — только по линии букмекеров "
            "(без модели и без value-сигналов)."]
