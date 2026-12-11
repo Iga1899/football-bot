@@ -110,17 +110,25 @@ def raw_odds(sport: str, ttl_hours: float | None = None, priority: bool = True) 
 
 
 def by_bookmaker(event: dict) -> dict[str, dict]:
-    """{ключ букмекера: {title, h, d, a, over, under}} для одного матча (тотал 2.5)."""
+    """{ключ букмекера: {title, h, d, a, over, under, tot}} для одного матча.
+    over/under — тотал 2.5; tot — все линии тотала {линия: {"over": к, "under": к}}."""
     h, a = event["home_team"], event["away_team"]
     out = {}
     for b in event.get("bookmakers", []):
-        o = {"title": b.get("title", b["key"])}
+        o = {"title": b.get("title", b["key"]), "tot": {}}
         for m in b.get("markets", []):
             for oc in m.get("outcomes", []):
                 if m["key"] == "h2h":
                     o["h" if oc["name"] == h else "a" if oc["name"] == a else "d"] = float(oc["price"])
-                elif m["key"] == "totals" and abs(float(oc.get("point", 0)) - 2.5) < 1e-6:
-                    o["over" if oc["name"] == "Over" else "under"] = float(oc["price"])
+                elif m["key"] == "totals" and oc.get("name") in ("Over", "Under"):
+                    try:
+                        pt, price = float(oc["point"]), float(oc["price"])
+                    except (KeyError, TypeError, ValueError):
+                        continue
+                    side = "over" if oc["name"] == "Over" else "under"
+                    o["tot"].setdefault(pt, {})[side] = price
+                    if abs(pt - 2.5) < 1e-6:
+                        o[side] = price
         out[b["key"]] = o
     return out
 

@@ -11,6 +11,7 @@ Pinnacle принимает ставки профессионалов и поч�
 from __future__ import annotations
 
 import logging
+import math
 from html import escape
 
 import pandas as pd
@@ -50,6 +51,49 @@ def _fair(book: dict) -> dict:
     return out
 
 
+def _p_over_line(lam: float, line: float) -> float:
+    """Вероятность «больше» (без возвратов) для тотала line при среднем числе голов lam."""
+    frac = round(line - math.floor(line), 2)
+    if frac in (0.25, 0.75):  # азиатская четвертная линия: половина на соседние линии
+        return (_p_over_line(lam, line - 0.25) + _p_over_line(lam, line + 0.25)) / 2
+    # under — P(голов < line), cdf — P(голов <= line); при целой линии разница = возврат
+    cdf, under, pk, k = 0.0, 0.0, math.exp(-lam), 0
+    while k <= int(math.floor(line)):
+        if k < line:
+            under += pk
+        cdf += pk
+        k += 1
+        pk *= lam / k
+    over = 1 - cdf
+    return over / (over + under) if frac == 0 else over
+
+
+def over25_from_line(line: float, p_over: float) -> float:
+    """Честная вероятность ТБ 2.5 из честной линии Pinnacle на другом тотале (2.75, 3, 2.25…).
+    Подбираем среднее число голов (Пуассон), при котором линия Pinnacle «честная»."""
+    if abs(line - 2.5) < 1e-6:
+        return p_over
+    lo, hi = 0.2, 8.0
+    for _ in range(60):
+        mid = (lo + hi) / 2
+        if _p_over_line(mid, line) < p_over:
+            lo = mid
+        else:
+            hi = mid
+    lam = (lo + hi) / 2
+    return 1 - math.exp(-lam) * (1 + lam + lam * lam / 2)
+
+
+def _sharp_totals(book: dict) -> tuple[float, float] | None:
+    """(линия, честная вероятность «больше») — основная линия тотала у Pinnacle."""
+    lines_ = [(pt, v) for pt, v in book.get("tot", {}).items() if v.get("over", 0) > 1 and v.get("under", 0) > 1]
+    if not lines_:
+        return None
+    pt, v = min(lines_, key=lambda x: abs(x[1]["over"] - x[1]["under"]))  # самая «ровная» линия
+    io, iu = 1 / v["over"], 1 / v["under"]
+    return pt, io / (io + iu)
+
+
 def _team_pool(league: str) -> list[str]:
     import crossleague
     import service
@@ -78,11 +122,18 @@ def lines(league: str, priority: bool = False) -> pd.DataFrame:
         if not sharp_key:
             continue
         fair = _fair(books[sharp_key])
+        tot_line = None
+        if "over" not in fair:  # нет линии 2.5 — пересчитаем с основной линии тотала Pinnacle
+            st = _sharp_totals(books[sharp_key])
+            if st:
+                tot_line = st[0]
+                po = over25_from_line(*st)
+                fair.update(over=po, under=1 - po)
         ts = pd.Timestamp(e["commence_time"]).tz_convert(config.TIMEZONE)
         home = crossleague.map_team(e["home_team"], pool) or e["home_team"]
         away = crossleague.map_team(e["away_team"], pool) or e["away_team"]
         row = {"date": ts.tz_localize(None).normalize(), "time": ts.strftime("%H:%M"), "home": home, "away": away,
-               "sharp": books[sharp_key]["title"]}
+               "sharp": books[sharp_key]["title"], "tot_line": tot_line}
         for _, pick, k in OUTCOMES:
             if k not in fair:
                 continue
@@ -143,8 +194,11 @@ def block(row: dict) -> str:
     fair = lambda k: f"{1 / row[f'p_{k}']:.2f}" if row.get(f"p_{k}") else "—"  # noqa: E731
     lines_ = ["", f"<b>📌 Честная линия {escape(row['sharp'])}</b> (без маржи): "
               f"П1 {fair('h')} · Х {fair('d')} · П2 {fair('a')}"
-              + (f" · ТБ {fair('over')} · ТМ {fair('under')}" if row.get("p_over") == row.get("p_over") and row.get("p_over") else ""),
-              f"Value у вашего букмекера от: П1 {need(row, 'h')} · Х {need(row, 'd')} · П2 {need(row, 'a')}"]
+              + (f" · ТБ2.5 {fair('over')} · ТМ2.5 {fair('under')}"
+                 + (f" (пересчёт с линии {row.get('tot_line'):g})" if row.get("tot_line") == row.get("tot_line") and row.get("tot_line") else "")
+                 if row.get("p_over") == row.get("p_over") and row.get("p_over") else ""),
+              f"Value у вашего букмекера от: П1 {need(row, 'h')} · Х {need(row, 'd')} · П2 {need(row, 'a')}"
+              + _need_tot(row, " · ТБ2.5 {} · ТМ2.5 {}")]
     vals = value_bets(row)
     lines_ += [describe(v) for v in vals] if vals else ["Букмекеров с коэффициентом выше честного на "
                                                         f"{config.PIN_EDGE * 100:.0f}%+ сейчас нет."]
@@ -157,9 +211,18 @@ def need(row: dict, k: str) -> str:
     return f"{(1 + config.PIN_EDGE) / p:.2f}" if p and p == p else "—"
 
 
+def _need_tot(row: dict, fmt: str) -> str:
+    p = row.get("p_over")
+    return fmt.format(need(row, "over"), need(row, "under")) if p and p == p else ""
+
+
 def _totals(row: dict, fair) -> str:
     p = row.get("p_over")
-    return f"  ТБ2.5 {fair('over')} ТМ2.5 {fair('under')}" if p and p == p else ""
+    if not (p and p == p):
+        return ""
+    src = row.get("tot_line")
+    note = f" (пересчёт с линии {src:g})" if src and src == src else ""
+    return f"  ТБ2.5 {fair('over')} ТМ2.5 {fair('under')}{note}"
 
 
 def text_league(league: str, days: int = 7) -> str:
@@ -185,7 +248,8 @@ def text_league(league: str, days: int = 7) -> str:
         fair = lambda k: f"{1 / r[f'p_{k}']:.2f}" if r.get(f"p_{k}") == r.get(f"p_{k}") and r.get(f"p_{k}") else "—"  # noqa: E731
         out += ["", f"📅 {wd[r['date'].weekday()]} {r['date']:%d.%m} {r['time']}  <b>{escape(r['home'])} — {escape(r['away'])}</b>",
                 f"Честные: {fair('h')} / {fair('d')} / {fair('a')}" + _totals(r, fair),
-                f"<i>Value у вашего букмекера от: {need(r, 'h')} / {need(r, 'd')} / {need(r, 'a')}</i>"]
+                f"<i>Value у вашего букмекера от: {need(r, 'h')} / {need(r, 'd')} / {need(r, 'a')}"
+                + _need_tot(r, "  ТБ2.5 {} ТМ2.5 {}") + "</i>"]
         vals = value_bets(r)
         found += len(vals)
         out += [describe(v) for v in vals]
