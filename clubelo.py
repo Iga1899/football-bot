@@ -147,14 +147,18 @@ def country_fixtures(country: str, days: int) -> pd.DataFrame:
 
 # ---------- второе мнение для наших лиг ----------
 
-def find_club(name: str, country: str) -> str | None:
+def find_club(name: str, country: str | None, threshold: float = 0.75) -> str | None:
+    """Название клуба в ClubElo по названию из другого источника (country=None — вся Европа)."""
+    import difflib
     from apifootball import similarity
     r = ratings()
-    pool = r[r["Country"] == country]["Club"].tolist()
+    pool = (r[r["Country"] == country] if country else r[r["Level"].fillna(1) == 1])["Club"].tolist()
     if name in pool:
         return name
-    best = max(pool, key=lambda c: similarity(name, c), default=None)
-    return best if best and similarity(name, best) >= 0.75 else None
+    def score(c):
+        return (similarity(name, c), difflib.SequenceMatcher(None, name.lower(), c.lower()).ratio())
+    best = max(pool, key=score, default=None)
+    return best if best and score(best)[0] >= threshold else None
 
 
 def second_opinion(league: str, home: str, away: str) -> dict | None:

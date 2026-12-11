@@ -87,6 +87,17 @@ if ! grep -qE '^API_FOOTBALL_KEY=.+' "$APP/.env" 2>/dev/null; then
     echo "Ключ API-Football сохранён."
   fi
 fi
+if ! grep -qE '^ODDS_API_KEY=.+' "$APP/.env" 2>/dev/null; then
+  echo
+  echo "Ключ The Odds API (Лига чемпионов, Лига Европы: расписание и коэффициенты) — необязательно."
+  read -rp "Вставьте ключ или просто нажмите Enter, чтобы пропустить: " ODDSKEY </dev/tty || true
+  ODDSKEY="$(printf '%s' "${ODDSKEY:-}" | tr -d '[:space:]')"
+  if [ -n "$ODDSKEY" ]; then
+    sed -i '/^ODDS_API_KEY=/d' "$APP/.env"
+    echo "ODDS_API_KEY=$ODDSKEY" >> "$APP/.env"
+    echo "Ключ The Odds API сохранён."
+  fi
+fi
 mkdir -p "$APP/data"
 chown -R root:root "$APP"
 chown -R "$BOT_USER": "$APP/data"

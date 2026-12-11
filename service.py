@@ -132,7 +132,11 @@ def resolve_team(model: Model, df: pd.DataFrame, query: str, strict: bool = Fals
 def find_league(queries: list[str], preferred: str) -> tuple[str, list[str]]:
     """Найти лигу, где есть все команды из запроса. Сначала текущая лига, потом остальные;
     сначала точные совпадения, потом нечёткие. Возвращает (лига, найденные названия)."""
-    order = [preferred] + [k for k in data.LEAGUES if k != preferred]
+    # ЛЧ/ЛЕ — только списки матчей; свободный поиск пары идёт через «euro» (все клубы ClubElo)
+    searchable = [k for k in data.LEAGUES if not data.LEAGUES[k].get("list_only")]
+    if data.LEAGUES.get(preferred, {}).get("list_only"):
+        preferred = "euro"
+    order = [preferred] + [k for k in searchable if k != preferred]
     for strict in (True, False):
         for lg in order:
             try:
@@ -267,12 +271,19 @@ def predict(league: str, home_q: str, away_q: str) -> tuple[str, str, str, str]:
     if home == away:
         raise UserError("Это одна и та же команда.")
     odds, kickoff = None, None
-    fx = data.load_fixtures(league, days=14)
-    if not fx.empty:
+    # пара из «Еврокубков» может оказаться матчем ЛЧ или ЛЕ — тогда покажем турнир и коэффициенты
+    candidates = [league] + (["ucl", "uel"] if league == "euro" else [])
+    for lg in candidates:
+        fx = data.load_fixtures(lg, days=14)
+        if fx.empty:
+            continue
         row = fx[(fx["home"] == home) & (fx["away"] == away)]
         if not row.empty:
             odds = row.iloc[0][["oh", "od", "oa", "oo", "ou"]].to_dict()
             kickoff = row.iloc[0]["date"]
+            league = lg
+            model, df = get(lg)
+            break
     text = (f"🏆 {data.LEAGUES[league]['name']}\n" + stale_note(df) +
             format_prediction(model.predict(home, away), df, model, odds))
     if data.LEAGUES[league]["type"] == "elo":
@@ -414,22 +425,33 @@ def text_team(league: str, query: str) -> str:
     return "\n".join(lines)
 
 
-def rating_teams(league: str) -> list[str]:
-    """Команды текущего сезона в порядке рейтинга (для кнопок)."""
-    model, df = get(league)
+def _rating_pool(league: str, model: Model, df: pd.DataFrame) -> tuple[list[str], str]:
+    """Какие команды показывать в рейтинге и подпись к нему."""
+    order = list(model.rating()["team"])
+    if data.LEAGUES[league].get("list_only"):  # ЛЧ/ЛЕ: участники ближайших матчей
+        fx = data.load_fixtures(league, days=60)
+        teams = set(fx["home"]) | set(fx["away"]) if not fx.empty else set()
+        if teams:
+            return [t for t in order if t in teams], "участники ближайших матчей"
+        return order[:30], "топ-30 Европы по ClubElo (расписание недоступно)"
+    if league == "euro":
+        return order[:30], "топ-30 Европы по ClubElo"
     cur = set(_current_teams(model, df))
-    teams = [t for t in model.rating()["team"] if t in cur]
-    return teams[:30] if league == "euro" else teams
+    return [t for t in order if t in cur], ""
+
+
+def rating_teams(league: str) -> list[str]:
+    """Команды в порядке рейтинга (для кнопок)."""
+    model, df = get(league)
+    return _rating_pool(league, model, df)[0][:40]
 
 
 def text_rating(league: str) -> str:
     model, df = get(league)
-    cur = set(_current_teams(model, df))
-    r = model.rating()
-    r = r[r["team"].isin(cur)].reset_index(drop=True)
-    if league == "euro":
-        r = r.head(30)
-    lines = [stale_note(df) + f"<b>Рейтинг силы — {data.LEAGUES[league]['name']}</b>",
+    pool, note = _rating_pool(league, model, df)
+    r = model.rating().set_index("team").loc[pool].reset_index()
+    lines = [stale_note(df) + f"<b>Рейтинг силы — {data.LEAGUES[league]['name']}</b>" +
+             (f"\n<i>{note}</i>" if note else ""),
              "<i>голы за/против за матч против средней команды</i>", "<pre>"]
     for i, x in r.iterrows():
         lines.append(f"{i + 1:>2}. {x.team[:16]:<16} {x.gf:4.2f} {x.ga:4.2f} {x['diff']:+.2f}")

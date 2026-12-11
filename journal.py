@@ -109,7 +109,10 @@ def settle() -> int:
         for s in pending:
             if s["league"] not in by_league:
                 try:
-                    by_league[s["league"]] = data.load_results(s["league"], n_seasons=1)
+                    if data.LEAGUES.get(s["league"], {}).get("type") == "elo":
+                        by_league[s["league"]] = data.elo_results(s["league"])
+                    else:
+                        by_league[s["league"]] = data.load_results(s["league"], n_seasons=1)
                 except Exception as exc:  # noqa: BLE001
                     log.warning("Дневник: нет результатов %s: %s", s["league"], exc)
                     by_league[s["league"]] = pd.DataFrame()

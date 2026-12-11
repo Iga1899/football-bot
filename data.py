@@ -28,8 +28,14 @@ LEAGUES: dict[str, dict] = {
     "eredivisie": {"name": "Нидерланды — Эредивизи", "code": "N1", "type": "main"},
     "portugal":   {"name": "Португалия — Примейра", "code": "P1",  "type": "main"},
     # по рейтингу ClubElo (свежая сила команд, без коэффициентов — только прогнозы)
-    "upl":        {"name": "Украина — Премьер-лига", "short": "УПЛ 🇺🇦", "type": "elo", "country": "UKR"},
-    "euro":       {"name": "Еврокубки (рейтинг ClubElo)", "short": "Еврокубки 🇪🇺", "type": "elo", "country": None},
+    "upl":        {"name": "Украина — Премьер-лига", "short": "УПЛ 🇺🇦", "type": "elo", "country": "UKR",
+                   "odds_sport": "soccer_ukraine_premier_league"},
+    # сила команд — ClubElo, расписание и коэффициенты — The Odds API (нужен ODDS_API_KEY)
+    "ucl":        {"name": "Лига чемпионов", "short": "Лига чемпионов ⭐", "type": "elo", "country": None,
+                   "odds_sport": "soccer_uefa_champs_league", "list_only": True},
+    "uel":        {"name": "Лига Европы", "short": "Лига Европы 🟠", "type": "elo", "country": None,
+                   "odds_sport": "soccer_uefa_europa_league", "list_only": True},
+    "euro":       {"name": "Еврокубки (рейтинг ClubElo)", "short": "Любые клубы 🇪🇺", "type": "elo", "country": None},
 }
 
 # Кандидаты колонок с коэффициентами: сначала средние по рынку, потом конкретные букмекеры.
@@ -146,6 +152,50 @@ def _from_api(df: pd.DataFrame, with_goals: bool) -> pd.DataFrame:
     return out.sort_values("date").reset_index(drop=True)
 
 
+def _elo_fixtures(info: dict, days: int) -> pd.DataFrame:
+    """Матчи для лиг на рейтинге ClubElo: из The Odds API (с коэффициентами), иначе из ClubElo."""
+    import clubelo
+    import oddsapi
+    today = pd.Timestamp(datetime.now().date())
+    if info.get("odds_sport") and oddsapi.enabled():
+        try:
+            ev = oddsapi.events(info["odds_sport"])
+            if not ev.empty:
+                ev = ev[(ev["date"] >= today) & (ev["date"] <= today + pd.Timedelta(days=days))].copy()
+                ev["home"] = [clubelo.find_club(t, info.get("country"), 0.7) for t in ev["home"]]
+                ev["away"] = [clubelo.find_club(t, info.get("country"), 0.7) for t in ev["away"]]
+                miss = ev[ev["home"].isna() | ev["away"].isna()]
+                if not miss.empty:
+                    log.warning("%s: не сопоставлены с ClubElo %d матч(ей)", info["name"], len(miss))
+                ev = ev.dropna(subset=["home", "away"])
+                return ev.sort_values(["date", "time"]).reset_index(drop=True)
+        except (oddsapi.OddsError, clubelo.EloError) as exc:
+            log.warning("%s: %s", info["name"], exc)
+    if not info.get("country"):
+        return pd.DataFrame()
+    try:
+        df = clubelo.country_fixtures(info["country"], days)
+    except clubelo.EloError as exc:
+        log.warning("%s: %s", info["name"], exc)
+        return pd.DataFrame()
+    return _from_api(df, with_goals=False) if not df.empty else pd.DataFrame()
+
+
+def elo_results(league: str) -> pd.DataFrame:
+    """Свежие результаты для лиг на ClubElo (из The Odds API, для дневника)."""
+    import clubelo
+    import oddsapi
+    info = LEAGUES[league]
+    if not info.get("odds_sport") or not oddsapi.enabled():
+        return empty_results()
+    df = oddsapi.scores(info["odds_sport"])
+    if df.empty:
+        return empty_results()
+    df["home"] = [clubelo.find_club(t, info.get("country"), 0.7) for t in df["home"]]
+    df["away"] = [clubelo.find_club(t, info.get("country"), 0.7) for t in df["away"]]
+    return df.dropna(subset=["home", "away", "hg", "ag"])
+
+
 def empty_results() -> pd.DataFrame:
     return pd.DataFrame({c: pd.Series(dtype="datetime64[ns]" if c == "date" else "float")
                          for c in ["date", "time", "home", "away", "hg", "ag", "hst", "ast"] + _ODDS_COLS})
@@ -199,15 +249,7 @@ def load_fixtures(league: str, days: int = 7) -> pd.DataFrame:
     info = LEAGUES[league]
     cache = config.CACHE_DIR
     if info["type"] == "elo":
-        import clubelo
-        if not info.get("country"):
-            return pd.DataFrame()
-        try:
-            df = clubelo.country_fixtures(info["country"], days)
-        except clubelo.EloError as exc:
-            log.warning("%s: %s", info["name"], exc)
-            return pd.DataFrame()
-        return _from_api(df, with_goals=False) if not df.empty else pd.DataFrame()
+        return _elo_fixtures(info, days)
     if info["type"] == "api":
         import apifootball
         try:

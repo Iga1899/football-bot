@@ -143,7 +143,10 @@ _SYNONYMS = {
     "ein frankfurt": "eintracht frankfurt", "m'gladbach": "borussia monchengladbach",
     "dortmund": "borussia dortmund", "leverkusen": "bayer leverkusen", "bayern munich": "bayern munchen",
     "sp lisbon": "sporting cp", "sp braga": "sc braga", "milan": "ac milan", "verona": "hellas verona",
-    "spurs": "tottenham", "sheffield united": "sheffield utd", "qpr": "queens park rangers",
+    "spurs": "tottenham", "red star belgrade": "crvena zvezda", "fk crvena zvezda": "crvena zvezda",
+    "fc copenhagen": "kobenhavn", "copenhagen": "kobenhavn", "union saint gilloise": "st gillis",
+    "olympiacos": "olympiakos", "fc porto": "porto", "sporting lisbon": "sporting", "sporting cp": "sporting",
+    "rb salzburg": "salzburg", "red bull salzburg": "salzburg", "bayer 04 leverkusen": "leverkusen", "sheffield united": "sheffield utd", "qpr": "queens park rangers",
 }
 _DROP = {"fc", "cf", "ac", "sc", "afc", "ssc", "as", "us", "cd", "ud", "rc", "sv", "fk", "vfb", "vfl", "1"}
 
