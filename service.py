@@ -387,6 +387,13 @@ def text_backtest(league: str) -> str:
         better = "лучше" if r["model_ll"] < r["market_ll"] else "хуже"
         lines.append(f"Log loss: модель {r['model_ll']:.4f}, букмекеры {r['market_ll']:.4f} "
                      f"→ модель {better} рынка")
+    c = r["calib"]
+    lines.append(f"Тотал больше 2.5: модель {c['model_over'] * 100:.0f}%, "
+                 + (f"рынок {c['market_over'] * 100:.0f}%, " if c["market_over"] is not None else "")
+                 + f"на самом деле {c['real_over'] * 100:.0f}%")
+    if c["n_recent"]:
+        lines.append(f"  за последние 4 мес. ({c['n_recent']} матчей): модель {c['model_over_recent'] * 100:.0f}%, "
+                     f"на самом деле {c['real_over_recent'] * 100:.0f}%")
     lines += [
         "",
         f"Ставки по 1 ед. при перевесе ≥{r['edge'] * 100:.0f}% (по коэф. закрытия):",

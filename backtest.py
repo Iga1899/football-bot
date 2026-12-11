@@ -86,7 +86,20 @@ def run(df: pd.DataFrame, edge: float | None = None, max_odds: float | None = No
     bets_1x2 = simulate([("pH", "oH"), ("pD", "oD"), ("pA", "oA")], lambda x, k: x.res == k[1])
     bets_ou = simulate([("pO", "oO"), ("pU", "oU")], lambda x, k: x.over == (k == "pO"))
 
+    # Калибровка тоталов: средняя вероятность ТБ 2.5 у модели и рынка против реальной доли
+    calib = {"model_over": float(rec["pO"].mean()), "real_over": float(rec["over"].mean()),
+             "market_over": None, "n_recent": 0}
+    ou_ok = rec[["oO", "oU"]].notna().all(axis=1)
+    if ou_ok.any():
+        inv_o, inv_u = 1 / rec.loc[ou_ok, "oO"], 1 / rec.loc[ou_ok, "oU"]
+        calib["market_over"] = float((inv_o / (inv_o + inv_u)).mean())
+    recent = rec[rec["date"] >= rec["date"].max() - pd.Timedelta(days=120)]
+    if len(recent) >= 30:
+        calib.update(n_recent=len(recent), model_over_recent=float(recent["pO"].mean()),
+                     real_over_recent=float(recent["over"].mean()))
+
     return {
+        "calib": calib,
         "from": rec["date"].min(), "to": rec["date"].max(), "matches": len(rec),
         "model_ll": model_ll_same, "market_ll": market_ll,
         "accuracy": float((rec[["pH", "pD", "pA"]].idxmax(axis=1).str[1] == rec["res"]).mean()),
