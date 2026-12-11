@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import asyncio
+from html import escape
 import logging
 import re
+import time
 from functools import wraps
 
 from telegram import (BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, KeyboardButton,
@@ -18,6 +20,7 @@ from zoneinfo import ZoneInfo
 import config
 import data
 import journal
+import myodds
 import pinnacle
 import service
 import tuning
@@ -102,6 +105,12 @@ def kb_teams(league: str, teams: list[str]) -> InlineKeyboardMarkup:
 
 
 ADJ_STEP, ADJ_MAX = 10, 50
+MY_TTL = 30 * 60  # сколько ждать коэффициенты после нажатия «✍️ Мой коэффициент», сек
+MY_PROMPT = ("✍️ <b>{home} — {away}</b>\n"
+             "Напишите коэффициент вашего букмекера, например:\n"
+             "<b>П1 2.55</b>\n<b>ТБ 1.90</b>\n<b>П1 2.55, Х 3.40, ТМ 2.05 Favbet</b>\n\n"
+             "Исходы: П1, Х, П2, ТБ (больше 2.5), ТМ (меньше 2.5). Название конторы — по желанию, "
+             "оно попадёт в дневник.")
 
 
 def kb_prediction(league: str, home: str, away: str, adj: tuple[int, int] = (0, 0)) -> InlineKeyboardMarkup:
@@ -118,6 +127,8 @@ def kb_prediction(league: str, home: str, away: str, adj: tuple[int, int] = (0, 
         rows.append(fix)
     if any(adj) and (d := cb("a", league, home, away, "0/0")):
         rows.append([InlineKeyboardButton("↩️ Без поправки", callback_data=d)])
+    if d := cb("my", league, home, away, f"{hx}/{ax}"):
+        rows.append([InlineKeyboardButton("✍️ Мой коэффициент", callback_data=d)])
     rows.append([InlineKeyboardButton("⚽ Все матчи лиги", callback_data=cb("m", league))])
     return InlineKeyboardMarkup(rows)
 
@@ -138,6 +149,7 @@ HELP = """<b>Футбольный бот-аналитик</b> ⚽
 Прогноз на любую пару — просто напишите: <b>Арсенал - Челси</b> или <b>Inter - Milan</b>.
 Лигу бот определит сам.
 🎯 Под списком матчей — сравнение с Pinnacle: «честный» коэффициент и букмекеры, которые дают больше (/pinnacle).
+✍️ Под прогнозом — «Мой коэффициент»: напишите коэффициент вашего букмекера (Favbet, Parimatch…), например <b>П1 2.55</b>, и бот скажет, value это или нет.
 Под прогнозом есть кнопки 🔻 — ослабить хозяев или гостей на 10% за нажатие, если у команды травмы или нет основных игроков (составы смотрите на любом сайте).
 
 <i>Прогнозы — это вероятности, а не гарантия. Букмекер всегда в плюсе на дистанции,
@@ -426,7 +438,18 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         BTN_JOURNAL: lambda: run_job(update, journal.report),
     }
     if text in menu:
+        context.chat_data.pop("my", None)
         await menu[text]()
+        return
+    my = context.chat_data.get("my")
+    if my and time.time() - my["ts"] < MY_TTL:
+        if myodds.parse(text)[0]:
+            await run_job(update, myodds.check, my["league"], my["home"], my["away"], my["adj"], text)
+            return
+        context.chat_data.pop("my", None)  # написали что-то другое — дальше как обычно
+    elif myodds.parse(text)[0] and not SPLIT_RE.search(text):
+        await send(update, "✍️ Чтобы проверить коэффициент вашего букмекера, откройте прогноз матча "
+                           "(например, напишите <b>Арсенал - Челси</b>) и нажмите кнопку «✍️ Мой коэффициент».")
         return
     words = text.split()
     if words and service.league_key(words[0]):
@@ -467,6 +490,14 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
         except ValueError:
             return
         await do_predict(update, parts[1], parts[2], parts[3], (hx, ax))
+    elif kind == "my" and len(parts) == 5:  # ✍️ мой коэффициент — ждём сообщение с коэффициентами
+        try:
+            hx, ax = (max(0, min(int(x), 90)) for x in parts[4].split("/"))
+        except ValueError:
+            return
+        context.chat_data["my"] = {"league": parts[1], "home": parts[2], "away": parts[3],
+                                   "adj": (hx, ax), "ts": time.time()}
+        await send(update, MY_PROMPT.format(home=escape(parts[2]), away=escape(parts[3])))
     elif kind == "t" and len(parts) == 3:
         await do_team(update, parts[1], parts[2])
 

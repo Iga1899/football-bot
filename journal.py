@@ -64,6 +64,9 @@ def _db() -> sqlite3.Connection:
 PICK_COL = {pick: col for _, outcomes in value.MARKETS for pick, _, col in outcomes}
 
 
+MARK = {"pinnacle": "🎯", "my": "✍️"}  # значок источника сигнала в отчёте
+
+
 def _valid(o) -> bool:
     try:
         return o is not None and o == o and float(o) > 1.0
@@ -104,7 +107,7 @@ def scan(days: int = 3) -> list[dict]:
                 # обновим «последний коэффициент» у уже записанных сигналов на этот матч
                 for pick, col in PICK_COL.items():
                     if _valid(odds[col]):
-                        c.execute("UPDATE signals SET last_odds=? WHERE status='pending' AND source='model' AND "
+                        c.execute("UPDATE signals SET last_odds=? WHERE status='pending' AND source IN ('model', 'my') AND "
                                   "league=? AND kickoff=? AND home=? AND away=? AND pick=?",
                                   (float(odds[col]), league, r.date.strftime("%Y-%m-%d"), r.home, r.away, pick))
                 if r.home not in model.attack or r.away not in model.attack:
@@ -306,22 +309,27 @@ def report(days: int = 7) -> str:
         if sub:
             lines.append(f"  • {market}: {_summary(sub)}")
     pin = [r for r in closed if r["source"] == "pinnacle"]
-    if pin:
-        lines.append(f"  • 🎯 против Pinnacle: {_summary(pin)}")
-        lines.append(f"  • 🤖 сигналы модели: {_summary([r for r in closed if r['source'] != 'pinnacle'])}")
+    mine = [r for r in closed if r["source"] == "my"]
+    if pin or mine:
+        if pin:
+            lines.append(f"  • 🎯 против Pinnacle: {_summary(pin)}")
+        if mine:
+            lines.append(f"  • ✍️ ваши коэффициенты: {_summary(mine)}")
+        lines.append("  • 🤖 сигналы модели: "
+                     f"{_summary([r for r in closed if r['source'] not in ('pinnacle', 'my')])}")
     lines += _clv_lines(closed)
     if week:
         lines += ["", "<b>Результаты за неделю:</b>"]
         for r in sorted(week, key=lambda r: r["kickoff"])[-25:]:
             mark = "✅" if r["status"] == "won" else "❌"
-            lines.append(f"{mark}{'🎯' if r['source'] == 'pinnacle' else ''} {r['kickoff'][8:10]}.{r['kickoff'][5:7]} {escape(r['home'])} — "
+            lines.append(f"{mark}{MARK.get(r['source'], '')} {r['kickoff'][8:10]}.{r['kickoff'][5:7]} {escape(r['home'])} — "
                          f"{escape(r['away'])} {r['score']}: {r['pick']} @ {r['odds']:.2f}"
                          + (f" → {r['close_odds']:.2f}" if _valid(r["close_odds"]) else "")
                          + f" ({r['profit']:+.2f})")
     if pending:
         lines += ["", f"<b>Ждут результата ({len(pending)}):</b>"]
         for r in pending[:15]:
-            lines.append(f"⏳ {r['kickoff'][8:10]}.{r['kickoff'][5:7]} {escape(r['home'])} — "
+            lines.append(f"⏳{MARK.get(r['source'], '')} {r['kickoff'][8:10]}.{r['kickoff'][5:7]} {escape(r['home'])} — "
                          f"{escape(r['away'])}: {r['pick']} @ {r['odds']:.2f}"
                          + (f" → сейчас {r['last_odds']:.2f}"
                             if _valid(r["last_odds"]) and abs(r["last_odds"] - r["odds"]) > 0.005 else ""))
