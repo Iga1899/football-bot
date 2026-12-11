@@ -1,0 +1,306 @@
+"""Логика бота: готовит текстовые ответы (HTML для Telegram)."""
+from __future__ import annotations
+
+import difflib
+import threading
+import time
+from html import escape
+
+import pandas as pd
+
+import backtest
+from aliases import ALIASES, translit
+import config
+import data
+from model import Model, fit
+
+WEEKDAYS = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
+
+_lock = threading.Lock()
+_models: dict[str, tuple[float, Model, pd.DataFrame]] = {}
+_backtests: dict[str, tuple[float, str]] = {}
+
+
+class UserError(Exception):
+    """Ошибка, которую можно показать пользователю как есть."""
+
+
+# ---------- общие помощники ----------
+
+def league_key(text: str | None) -> str | None:
+    if not text:
+        return None
+    t = text.strip().lower()
+    return t if t in data.LEAGUES else None
+
+
+def get(league: str) -> tuple[Model, pd.DataFrame]:
+    """Модель и результаты лиги (кэш в памяти, переобучение раз в CACHE_HOURS)."""
+    with _lock:
+        cached = _models.get(league)
+        if cached and time.time() - cached[0] < config.CACHE_HOURS * 3600:
+            return cached[1], cached[2]
+        try:
+            df = data.load_results(league)
+        except data.DataError as exc:
+            raise UserError(str(exc)) from exc
+        model = fit(df, ref_date=pd.Timestamp.now().normalize() + pd.Timedelta(days=1),
+                    half_life_days=config.HALF_LIFE_DAYS)
+        _models[league] = (time.time(), model, df)
+        return model, df
+
+
+def _current_teams(model: Model, df: pd.DataFrame) -> list[str]:
+    """Команды, игравшие в последние ~120 дней (т.е. текущий состав лиги)."""
+    recent = df[df["date"] >= df["date"].max() - pd.Timedelta(days=120)]
+    cur = set(recent["home"]) | set(recent["away"])
+    return [t for t in model.teams if t in cur] or model.teams
+
+
+def resolve_team(model: Model, df: pd.DataFrame, query: str) -> str:
+    q = " ".join(query.strip().lower().replace("ё", "е").split())
+    teams = model.teams
+    low = {t.lower(): t for t in teams}
+    if q in low:
+        return low[q]
+    if q in ALIASES:
+        for cand in ALIASES[q]:
+            if cand.lower() in low:
+                return low[cand.lower()]
+        raise UserError(f"«{escape(query)}» ({escape(ALIASES[q][0])}) нет в этой лиге. "
+                        "Укажите лигу: /predict laliga Реал - Барселона, или /league")
+    if any("а" <= ch <= "я" for ch in q):
+        q = translit(q)
+        if q in low:
+            return low[q]
+    current = _current_teams(model, df)
+    starts = [t for t in current if t.lower().startswith(q)] or [t for t in teams if t.lower().startswith(q)]
+    if len(starts) == 1:
+        return starts[0]
+    contains = [t for t in current if q in t.lower()]
+    if len(contains) == 1:
+        return contains[0]
+    close = difflib.get_close_matches(q, list(low), n=1, cutoff=0.8)
+    if close:
+        return low[close[0]]
+    hint = ", ".join((starts or contains)[:5])
+    raise UserError(f"Не нашёл команду «{escape(query)}»." + (f" Может: {escape(hint)}?" if hint else
+                    " Список команд: /teams"))
+
+
+def pct(p: float) -> str:
+    return f"{p * 100:.0f}%"
+
+
+def fair(p: float) -> str:
+    return f"{1 / p:.2f}" if p > 0.001 else "—"
+
+
+def _odds(o) -> str:
+    return f"{o:.2f}" if o == o and o is not None else "—"  # o == o — проверка на NaN
+
+
+def _value_lines(p: dict, odds: dict, edge: float = None) -> list[str]:
+    edge = config.VALUE_EDGE if edge is None else edge
+    found = []
+    for name, pk, ok in [("П1", "p_home", "oh"), ("Х", "p_draw", "od"), ("П2", "p_away", "oa"),
+                         ("ТБ 2.5", "p_over25", "oo"), ("ТМ 2.5", "p_under25", "ou")]:
+        o = odds.get(ok)
+        if o is None or o != o or o > config.MAX_ODDS:
+            continue
+        e = p[pk] * o - 1
+        if e >= edge:
+            found.append((e, f"{name} @ {o:.2f} (модель {pct(p[pk])}, перевес +{e * 100:.0f}%)"))
+    return [s for _, s in sorted(found, reverse=True)]
+
+
+def _form(df: pd.DataFrame, team: str, n: int = 5) -> list[str]:
+    games = df[(df["home"] == team) | (df["away"] == team)].tail(n)
+    out = []
+    for r in games.itertuples():
+        home = r.home == team
+        gf, ga = (r.hg, r.ag) if home else (r.ag, r.hg)
+        mark = "🟢" if gf > ga else "🟡" if gf == ga else "🔴"
+        opp = r.away if home else r.home
+        out.append(f"{mark} {r.date:%d.%m} {'д' if home else 'г'} {escape(opp)} {gf}:{ga}")
+    return out
+
+
+def _form_short(df: pd.DataFrame, team: str, n: int = 5) -> str:
+    return "".join(s[0] for s in _form(df, team, n))
+
+
+def format_prediction(p: dict, df: pd.DataFrame, model: Model, odds: dict | None = None) -> str:
+    h, a = escape(p["home"]), escape(p["away"])
+    lines = [
+        f"<b>{h} — {a}</b>",
+        f"Ожидаемые голы: {p['xg_home']:.2f} — {p['xg_away']:.2f}",
+        "",
+        f"П1 <b>{pct(p['p_home'])}</b> (честный коэф. {fair(p['p_home'])})",
+        f"Х  <b>{pct(p['p_draw'])}</b> ({fair(p['p_draw'])})",
+        f"П2 <b>{pct(p['p_away'])}</b> ({fair(p['p_away'])})",
+        f"ТБ 2.5 {pct(p['p_over25'])} ({fair(p['p_over25'])}) · ТМ 2.5 {pct(p['p_under25'])} ({fair(p['p_under25'])})",
+        f"Обе забьют: да {pct(p['p_btts'])} ({fair(p['p_btts'])}) · нет {pct(1 - p['p_btts'])}",
+        "Вероятные счета: " + ", ".join(f"{s} ({pct(q)})" for s, q in p["top_scores"][:4]),
+    ]
+    if odds and any(v == v and v is not None for v in odds.values()):
+        lines += ["", "Коэф. рынка: П1 {} · Х {} · П2 {} · ТБ {} · ТМ {}".format(
+            *(_odds(odds.get(k)) for k in ("oh", "od", "oa", "oo", "ou")))]
+        vals = _value_lines(p, odds)
+        lines += (["✅ Value: " + v for v in vals] if vals else ["Value-ставок нет."])
+    lines += ["", f"Форма {h}: {_form_short(df, p['home'])}   {a}: {_form_short(df, p['away'])}"]
+    few = [t for t in (p["home"], p["away"]) if model.games.get(t, 0) < 8]
+    if few:
+        lines.append("⚠️ Мало матчей в базе у: " + ", ".join(escape(t) for t in few) +
+                     " — прогноз менее надёжен.")
+    return "\n".join(lines)
+
+
+# ---------- команды ----------
+
+def text_leagues(current: str) -> str:
+    lines = ["<b>Лиги</b> (выбрать: /league код)"]
+    for k, v in data.LEAGUES.items():
+        mark = " ← текущая" if k == current else ""
+        lines.append(f"<code>{k}</code> — {v['name']}{mark}")
+    return "\n".join(lines)
+
+
+def text_predict(league: str, home_q: str, away_q: str) -> str:
+    model, df = get(league)
+    home = resolve_team(model, df, home_q)
+    away = resolve_team(model, df, away_q)
+    if home == away:
+        raise UserError("Это одна и та же команда.")
+    odds = None
+    fx = data.load_fixtures(league, days=14)
+    if not fx.empty:
+        row = fx[(fx["home"] == home) & (fx["away"] == away)]
+        if not row.empty:
+            odds = row.iloc[0][["oh", "od", "oa", "oo", "ou"]].to_dict()
+    return format_prediction(model.predict(home, away), df, model, odds)
+
+
+def text_matches(league: str, days: int = 7, only_value: bool = False) -> str:
+    model, df = get(league)
+    fx = data.load_fixtures(league, days=days)
+    name = data.LEAGUES[league]["name"]
+    if fx.empty:
+        return (f"{name}: ближайших матчей с линией на {days} дн. не найдено.\n"
+                "Можно спросить прогноз вручную: /predict Команда1 - Команда2")
+    out = [f"<b>{name}</b> — {'value-ставки' if only_value else 'ближайшие матчи'}"]
+    shown = 0
+    for r in fx.itertuples():
+        if r.home not in model.attack or r.away not in model.attack:
+            continue
+        p = model.predict(r.home, r.away)
+        odds = {"oh": r.oh, "od": r.od, "oa": r.oa, "oo": r.oo, "ou": r.ou}
+        vals = _value_lines(p, odds)
+        if only_value and not vals:
+            continue
+        shown += 1
+        t = f" {r.time}" if r.time and r.time != "nan" else ""
+        block = [
+            f"\n📅 {WEEKDAYS[r.date.weekday()]} {r.date:%d.%m}{t}  <b>{escape(r.home)} — {escape(r.away)}</b>",
+            f"П1 {pct(p['p_home'])} · Х {pct(p['p_draw'])} · П2 {pct(p['p_away'])} | "
+            f"ТБ2.5 {pct(p['p_over25'])} | ОЗ {pct(p['p_btts'])}",
+            f"Коэф.: {_odds(r.oh)} / {_odds(r.od)} / {_odds(r.oa)}  ТБ {_odds(r.oo)} ТМ {_odds(r.ou)}",
+        ]
+        block += ["✅ " + v for v in vals]
+        out += block
+    if only_value and not shown:
+        out.append(f"\nНа ближайшие {days} дн. перевеса ≥{config.VALUE_EDGE * 100:.0f}% не найдено.")
+    return "\n".join(out)
+
+
+def text_team(league: str, query: str) -> str:
+    model, df = get(league)
+    team = resolve_team(model, df, query)
+    rating = model.rating()
+    cur = set(_current_teams(model, df))
+    rating = rating[rating["team"].isin(cur)].reset_index(drop=True)
+    pos = rating.index[rating["team"] == team]
+    row = model.rating().set_index("team").loc[team]
+
+    season_start = df["date"].max() - pd.Timedelta(days=300)
+    season = df[df["date"] >= season_start]
+    hm = season[season["home"] == team]
+    aw = season[season["away"] == team]
+
+    def rec(g, gf, ga):
+        w = int((g[gf] > g[ga]).sum()); d = int((g[gf] == g[ga]).sum()); l = len(g) - w - d
+        return f"{len(g)} игр: {w}-{d}-{l}, голы {int(g[gf].sum())}:{int(g[ga].sum())}"
+
+    lines = [
+        f"<b>{escape(team)}</b>",
+        f"Место в рейтинге силы: {pos[0] + 1 if len(pos) else '—'} из {len(rating)}",
+        f"Модель: забивает {row.gf:.2f}, пропускает {row.ga:.2f} за матч (против средней команды)",
+        f"Дома (сезон): {rec(hm, 'hg', 'ag')}",
+        f"В гостях (сезон): {rec(aw, 'ag', 'hg')}",
+    ]
+    if hm["hst"].notna().any() or aw["ast"].notna().any():
+        sot_for = pd.concat([hm["hst"], aw["ast"]]).mean()
+        sot_ag = pd.concat([hm["ast"], aw["hst"]]).mean()
+        lines.append(f"Удары в створ за матч: {sot_for:.1f} / пропускает {sot_ag:.1f}")
+    lines += ["", "Последние матчи:"] + _form(df, team, 6)
+    return "\n".join(lines)
+
+
+def text_rating(league: str) -> str:
+    model, df = get(league)
+    cur = set(_current_teams(model, df))
+    r = model.rating()
+    r = r[r["team"].isin(cur)].reset_index(drop=True)
+    lines = [f"<b>Рейтинг силы — {data.LEAGUES[league]['name']}</b>",
+             "<i>голы за/против за матч против средней команды</i>", "<pre>"]
+    for i, x in r.iterrows():
+        lines.append(f"{i + 1:>2}. {x.team[:16]:<16} {x.gf:4.2f} {x.ga:4.2f} {x['diff']:+.2f}")
+    lines.append("</pre>")
+    return "\n".join(lines)
+
+
+def text_teams(league: str) -> str:
+    model, df = get(league)
+    teams = sorted(_current_teams(model, df))
+    return (f"<b>Команды — {data.LEAGUES[league]['name']}</b>\n" +
+            ", ".join(f"<code>{escape(t)}</code>" for t in teams) +
+            "\n\nНазвания как в источнике (по-английски). Можно писать начало: «Man C», «Arse».")
+
+
+def text_backtest(league: str) -> str:
+    cached = _backtests.get(league)
+    if cached and time.time() - cached[0] < 24 * 3600:
+        return cached[1]
+    _, df = get(league)
+    try:
+        r = backtest.run(df)
+    except ValueError as exc:
+        raise UserError(str(exc)) from exc
+
+    def line(name, b):
+        if not b["bets"]:
+            return f"{name}: ставок не было"
+        return (f"{name}: {b['bets']} ставок, угадано {b['wins']} ({b['wins'] / b['bets'] * 100:.0f}%), "
+                f"прибыль {b['profit']:+.1f} ед., ROI <b>{b['roi'] * 100:+.1f}%</b>")
+
+    lines = [
+        f"<b>Бэктест — {data.LEAGUES[league]['name']}</b>",
+        f"Период: {r['from']:%d.%m.%Y} — {r['to']:%d.%m.%Y}, матчей: {r['matches']}",
+        f"Исход угадан (самый вероятный): {r['accuracy'] * 100:.1f}%",
+    ]
+    if r["market_ll"] is not None:
+        better = "лучше" if r["model_ll"] < r["market_ll"] else "хуже"
+        lines.append(f"Log loss: модель {r['model_ll']:.4f}, букмекеры {r['market_ll']:.4f} "
+                     f"→ модель {better} рынка")
+    lines += [
+        "",
+        f"Ставки по 1 ед. при перевесе ≥{r['edge'] * 100:.0f}% (по коэф. закрытия):",
+        line("1X2", r["x2"]),
+        line("Тотал 2.5", r["ou"]),
+        "",
+        "<i>Модель обучалась только на матчах до каждой недели — как было бы в реальности. "
+        "Небольшой плюс на истории ещё не гарантия плюса в будущем.</i>",
+    ]
+    text = "\n".join(lines)
+    _backtests[league] = (time.time(), text)
+    return text

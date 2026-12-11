@@ -1,0 +1,50 @@
+"""Русские названия команд → варианты написания в источнике данных.
+Дописывайте свои: ключ — как пишете вы (в нижнем регистре), значение — список вариантов."""
+
+ALIASES: dict[str, list[str]] = {
+    # Англия
+    "арсенал": ["Arsenal"], "челси": ["Chelsea"], "ливерпуль": ["Liverpool"],
+    "манчестер сити": ["Man City"], "ман сити": ["Man City"], "сити": ["Man City"],
+    "манчестер юнайтед": ["Man United"], "ман юнайтед": ["Man United"], "мю": ["Man United"],
+    "тоттенхэм": ["Tottenham"], "тоттенхем": ["Tottenham"], "ньюкасл": ["Newcastle"],
+    "астон вилла": ["Aston Villa"], "брайтон": ["Brighton"], "вест хэм": ["West Ham"],
+    "фулхэм": ["Fulham"], "брентфорд": ["Brentford"], "кристал пэлас": ["Crystal Palace"],
+    "вулверхэмптон": ["Wolves"], "вулвз": ["Wolves"], "эвертон": ["Everton"],
+    "борнмут": ["Bournemouth"], "ноттингем": ["Nott'm Forest"], "лидс": ["Leeds"],
+    "бернли": ["Burnley"], "сандерленд": ["Sunderland"], "лестер": ["Leicester"],
+    "саутгемптон": ["Southampton"], "ипсвич": ["Ipswich"],
+    # Испания
+    "реал": ["Real Madrid"], "реал мадрид": ["Real Madrid"], "барселона": ["Barcelona"],
+    "барса": ["Barcelona"], "атлетико": ["Ath Madrid"], "атлетик": ["Ath Bilbao"],
+    "бетис": ["Betis"], "реал сосьедад": ["Sociedad"], "вильярреал": ["Villarreal"],
+    "севилья": ["Sevilla"], "валенсия": ["Valencia"], "жирона": ["Girona"], "сельта": ["Celta"],
+    "осасуна": ["Osasuna"], "мальорка": ["Mallorca"], "хетафе": ["Getafe"],
+    # Италия
+    "интер": ["Inter"], "милан": ["Milan"], "ювентус": ["Juventus"], "наполи": ["Napoli"],
+    "рома": ["Roma"], "лацио": ["Lazio"], "аталанта": ["Atalanta"], "фиорентина": ["Fiorentina"],
+    "болонья": ["Bologna"], "торино": ["Torino"], "комо": ["Como"],
+    "удинезе": ["Udinese"], "дженоа": ["Genoa"], "кальяри": ["Cagliari"], "лечче": ["Lecce"],
+    "парма": ["Parma"], "сассуоло": ["Sassuolo"], "верона": ["Verona"], "пиза": ["Pisa"],
+    "кремонезе": ["Cremonese"], "эмполи": ["Empoli"], "монца": ["Monza"], "венеция": ["Venezia"],
+    # Германия
+    "бавария": ["Bayern Munich"], "боруссия д": ["Dortmund"], "дортмунд": ["Dortmund"],
+    "байер": ["Leverkusen"], "леверкузен": ["Leverkusen"], "лейпциг": ["RB Leipzig"],
+    "айнтрахт": ["Ein Frankfurt"], "штутгарт": ["Stuttgart"], "боруссия м": ["M'gladbach"],
+    "вольфсбург": ["Wolfsburg"], "фрайбург": ["Freiburg"], "вердер": ["Werder Bremen"],
+    "унион": ["Union Berlin"], "майнц": ["Mainz"], "хоффенхайм": ["Hoffenheim"],
+    # Франция
+    "псж": ["Paris SG"], "пари сен-жермен": ["Paris SG"], "марсель": ["Marseille"],
+    "лион": ["Lyon"], "монако": ["Monaco"], "лилль": ["Lille"], "ницца": ["Nice"], "ланс": ["Lens"],
+    "ренн": ["Rennes"], "страсбур": ["Strasbourg"],
+    # Нидерланды, Португалия
+    "аякс": ["Ajax"], "псв": ["PSV Eindhoven"], "фейеноорд": ["Feyenoord"], "аз": ["AZ Alkmaar"],
+    "бенфика": ["Benfica"], "порту": ["Porto"], "спортинг": ["Sp Lisbon"], "брага": ["Sp Braga"],
+}
+
+_TR = dict(zip("абвгдеёзийклмнопрстуфыэ", "abvgdeeziyklmnoprstufye"))
+_TR.update({"ж": "zh", "х": "kh", "ц": "ts", "ч": "ch", "ш": "sh", "щ": "sch", "ю": "yu", "я": "ya",
+            "ъ": "", "ь": ""})
+
+
+def translit(text: str) -> str:
+    return "".join(_TR.get(c, c) for c in text.lower())

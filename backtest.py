@@ -1,0 +1,92 @@
+"""Проверка модели на истории: обучаем только на прошлом, прогнозируем неделю вперёд."""
+from __future__ import annotations
+
+import math
+
+import numpy as np
+import pandas as pd
+
+import config
+from model import fit
+
+MIN_TEAM_GAMES = 8  # не ставим, если у команды мало матчей в выборке (новички лиги)
+
+
+def run(df: pd.DataFrame, edge: float | None = None, max_odds: float | None = None) -> dict:
+    edge = config.VALUE_EDGE if edge is None else edge
+    max_odds = config.MAX_ODDS if max_odds is None else max_odds
+    df = df.sort_values("date").reset_index(drop=True)
+    test_start = df["date"].min() + pd.Timedelta(days=365)
+    test = df[df["date"] >= test_start].copy()
+    if len(test) < 50:
+        raise ValueError("Мало истории для бэктеста (нужно больше одного сезона)")
+    test["week"] = test["date"].dt.to_period("W").dt.start_time
+
+    records = []
+    for week, chunk in test.groupby("week"):
+        try:
+            model = fit(df, ref_date=week, half_life_days=config.HALF_LIFE_DAYS)
+        except ValueError:
+            continue
+        for r in chunk.itertuples():
+            if r.home not in model.attack or r.away not in model.attack:
+                continue
+            if min(model.games[r.home], model.games[r.away]) < MIN_TEAM_GAMES:
+                continue
+            p = model.predict(r.home, r.away)
+            res = "H" if r.hg > r.ag else "D" if r.hg == r.ag else "A"
+            records.append({
+                "date": r.date, "res": res, "over": (r.hg + r.ag) >= 3,
+                "pH": p["p_home"], "pD": p["p_draw"], "pA": p["p_away"],
+                "pO": p["p_over25"], "pU": p["p_under25"],
+                "oH": r.oh, "oD": r.od, "oA": r.oa, "oO": r.oo, "oU": r.ou,
+            })
+    if not records:
+        raise ValueError("Не удалось построить ни одного прогноза")
+    rec = pd.DataFrame(records)
+
+    # Качество вероятностей: log loss модели и рынка (чем меньше, тем лучше)
+    p_true = rec.apply(lambda x: x["p" + x["res"]], axis=1).clip(1e-9)
+    model_ll = float(-np.log(p_true).mean())
+    has_odds = rec[["oH", "oD", "oA"]].notna().all(axis=1)
+    market_ll = None
+    if has_odds.any():
+        r = rec[has_odds]
+        inv = 1 / r[["oH", "oD", "oA"]].to_numpy()
+        implied = inv / inv.sum(axis=1, keepdims=True)
+        pos = r["res"].map({"H": 0, "D": 1, "A": 2}).to_numpy()
+        market_ll = float(-np.log(implied[np.arange(len(r)), pos]).mean())
+        model_ll_same = float(-np.log(p_true[has_odds]).mean())
+    else:
+        model_ll_same = model_ll
+
+    # Ставки: ровно 1 единица на исход с наибольшим перевесом в каждом рынке
+    def simulate(outcomes: list[tuple[str, str]], winner) -> dict:
+        profit, n, wins = 0.0, 0, 0
+        for x in rec.itertuples():
+            best = None
+            for pk, ok in outcomes:
+                o = getattr(x, ok)
+                if o is None or (isinstance(o, float) and math.isnan(o)) or o > max_odds:
+                    continue
+                e = getattr(x, pk) * o - 1
+                if e >= edge and (best is None or e > best[0]):
+                    best = (e, pk, o)
+            if best:
+                n += 1
+                if winner(x, best[1]):
+                    wins += 1
+                    profit += best[2] - 1
+                else:
+                    profit -= 1
+        return {"bets": n, "wins": wins, "profit": profit, "roi": profit / n if n else 0.0}
+
+    bets_1x2 = simulate([("pH", "oH"), ("pD", "oD"), ("pA", "oA")], lambda x, k: x.res == k[1])
+    bets_ou = simulate([("pO", "oO"), ("pU", "oU")], lambda x, k: x.over == (k == "pO"))
+
+    return {
+        "from": rec["date"].min(), "to": rec["date"].max(), "matches": len(rec),
+        "model_ll": model_ll_same, "market_ll": market_ll,
+        "accuracy": float((rec[["pH", "pD", "pA"]].idxmax(axis=1).str[1] == rec["res"]).mean()),
+        "x2": bets_1x2, "ou": bets_ou, "edge": edge,
+    }
