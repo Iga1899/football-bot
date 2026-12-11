@@ -38,7 +38,7 @@ class EloError(Exception):
     pass
 
 
-_DOWN_UNTIL = 0.0     # после неудачи не дёргаем ClubElo 15 минут, чтобы бот не зависал
+_DOWN_UNTIL = 0.0     # после неудачи не дёргаем ClubElo 2 часа, чтобы бот не зависал
 _DOWN_MSG = ""
 
 
@@ -66,7 +66,7 @@ def _get_csv(path: str, cache_name: str, ttl_hours: float) -> pd.DataFrame:
             last_exc = exc
             if isinstance(exc, (requests.ConnectionError, requests.Timeout)):
                 log.warning("ClubElo %s: %s", base, exc)
-    _DOWN_UNTIL = time.time() + 15 * 60
+    _DOWN_UNTIL = time.time() + 2 * 3600
     _DOWN_MSG = "сайт рейтингов ClubElo сейчас не отвечает, попробуйте позже"
     log.warning("ClubElo недоступен: %s", last_exc)
     if cache.exists():

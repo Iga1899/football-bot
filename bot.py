@@ -57,6 +57,8 @@ def cb(*parts: str) -> str | None:
 def kb_leagues(current: str) -> InlineKeyboardMarkup:
     rows, row = [], []
     for key, info in data.LEAGUES.items():
+        if info.get("hidden"):
+            continue
         mark = "✅ " if key == current else ""
         row.append(InlineKeyboardButton(mark + info.get("short", info["name"].split(" — ")[-1]),
                                         callback_data=cb("lg", key)))

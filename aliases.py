@@ -50,6 +50,13 @@ ALIASES: dict[str, list[str]] = {
     "црвена звезда": ["Crvena Zvezda"], "олимпиакос": ["Olympiakos", "Olympiacos"], "славия": ["Slavia Praha"],
     "спарта": ["Sparta Praha"], "копенгаген": ["FC Kobenhavn", "Kobenhavn"], "янг бойз": ["Young Boys"],
     "динамо загреб": ["Dinamo Zagreb"],
+    # Бельгия, Турция, Греция, Шотландия (названия как на football-data.co.uk)
+    "андерлехт": ["Anderlecht"], "генк": ["Genk"], "гент": ["Gent"], "антверпен": ["Antwerp"],
+    "юнион": ["St. Gilloise", "St Gilloise"], "юнион сент-жилуаз": ["St. Gilloise", "St Gilloise"],
+    "стандард": ["Standard"], "серкль брюгге": ["Cercle Brugge"],
+    "трабзонспор": ["Trabzonspor"], "башакшехир": ["Buyuksehyr", "Basaksehir"], "гёзтепе": ["Goztep"],
+    "паок": ["PAOK"], "аек": ["AEK"], "панатинаикос": ["Panathinaikos"], "арис": ["Aris"],
+    "абердин": ["Aberdeen"], "хартс": ["Hearts"], "хиберниан": ["Hibernian"],
     # Украина (названия как в API-Football; несколько вариантов на случай отличий)
     "шахтер": ["Shakhtar Donetsk", "Shakhtar"], "шахтар": ["Shakhtar Donetsk", "Shakhtar"],
     "динамо киев": ["Dynamo Kyiv", "Dinamo Kiev", "Dynamo Kiev", "Dinamo Kyiv"], "динамо кийв": ["Dynamo Kyiv", "Dinamo Kiev", "Dynamo Kiev", "Dinamo Kyiv"],

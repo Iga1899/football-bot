@@ -31,7 +31,7 @@ from model import Model, fit
 log = logging.getLogger(__name__)
 WEEKDAYS = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
 
-_lock = threading.Lock()
+_lock = threading.RLock()  # реентерабельный: модель еврокубков строится из моделей лиг
 _models: dict[str, tuple[float, Model, pd.DataFrame]] = {}
 _backtests: dict[str, tuple[float, str]] = {}
 
@@ -55,6 +55,15 @@ def get(league: str) -> tuple[Model, pd.DataFrame]:
         cached = _models.get(league)
         if cached and time.time() - cached[0] < config.CACHE_HOURS * 3600:
             return cached[1], cached[2]
+        if data.LEAGUES[league]["type"] == "cross":
+            import crossleague
+            try:
+                model = crossleague.europe_model()[0]
+            except crossleague.CrossError as exc:
+                raise UserError(f"{data.LEAGUES[league]['name']}: {exc}") from exc
+            df = data.empty_results()
+            _models[league] = (time.time(), model, df)
+            return model, df
         if data.LEAGUES[league]["type"] == "elo":
             import clubelo
             country = data.LEAGUES[league].get("country")
@@ -161,7 +170,14 @@ def find_league(queries: list[str], preferred: str) -> tuple[str, list[str]]:
             raise UserError(f"Команды из разных лиг: {names}. Такие матчи (еврокубки) модель пока не считает.")
     model, df = get(preferred)
     for q in queries:  # покажем понятную ошибку по первой ненайденной команде
-        resolve_team(model, df, q)
+        try:
+            resolve_team(model, df, q)
+        except UserError as exc:
+            if "нет в этой лиге" in str(exc):
+                raise UserError(str(exc).replace("нет в этой лиге", "нет ни в одной из наших лиг") +
+                                "\nУкраинские и другие клубы вне 12 лиг считаются по рейтингу ClubElo, "
+                                "а он сейчас недоступен с сервера.") from exc
+            raise
     raise UserError("Не нашёл эти команды ни в одной лиге. Список команд: /teams")
 
 
@@ -256,6 +272,8 @@ def format_prediction(p: dict, df: pd.DataFrame, model: Model, odds: dict | None
 def text_leagues(current: str) -> str:
     lines = ["<b>Лиги</b> (выбрать: /league код)"]
     for k, v in data.LEAGUES.items():
+        if v.get("hidden"):
+            continue
         mark = " ← текущая" if k == current else ""
         lines.append(f"<code>{k}</code> — {v['name']}{mark}")
     return "\n".join(lines)
@@ -289,6 +307,13 @@ def predict(league: str, home_q: str, away_q: str) -> tuple[str, str, str, str]:
             format_prediction(model.predict(home, away), df, model, odds))
     if data.LEAGUES[league]["type"] == "elo":
         text = text.replace("\n", "\n<i>Прогноз по рейтингу ClubElo (текущая сила команд).</i>\n", 1)
+    elif data.LEAGUES[league]["type"] == "cross":
+        import crossleague
+        lh, la = crossleague.league_of(home), crossleague.league_of(away)
+        where = (f"{escape(home)} — {data.LEAGUES[lh]['name']}, {escape(away)} — {data.LEAGUES[la]['name']}"
+                 if lh and la else "")
+        text = text.replace("\n", "\n<i>Прогноз по силе клубов в своих лигах с поправкой на уровень лиги "
+                            f"(приблизительно). {where}</i>\n", 1)
     else:
         text += _elo_line(league, home, away)
     if kickoff is not None:
@@ -369,8 +394,20 @@ def matches(league: str, days: int = 7, only_value: bool = False) -> tuple[str, 
         out.append(stale_note(df))
     shown = 0
     pairs: list[tuple[str, str]] = []
+    from value import market_probs
     for r in fx.itertuples():
         if r.home not in model.attack or r.away not in model.attack:
+            # еврокубки: клуба нет в наших лигах — покажем хотя бы линию букмекеров
+            if data.LEAGUES[league]["type"] == "cross" and not only_value:
+                t = f" {r.time}" if r.time and r.time != "nan" else ""
+                p1, p2 = market_probs([r.oh, r.od, r.oa]), market_probs([r.oo, r.ou])
+                out.append(f"\n📅 {WEEKDAYS[r.date.weekday()]} {r.date:%d.%m}{t}  "
+                           f"<b>{escape(r.home)} — {escape(r.away)}</b>")
+                if p1:
+                    out.append(f"По линии букмекеров: П1 {pct(p1[0])} · Х {pct(p1[1])} · П2 {pct(p1[2])}"
+                               + (f" | ТБ2.5 {pct(p2[0])}" if p2 else ""))
+                out.append(f"Коэф.: {_odds(r.oh)} / {_odds(r.od)} / {_odds(r.oa)}  ТБ {_odds(r.oo)} ТМ {_odds(r.ou)}")
+                out.append("<i>(клуба нет в нашей модели — только линия)</i>")
             continue
         p = model.predict(r.home, r.away)
         odds = {"oh": r.oh, "od": r.od, "oa": r.oa, "oo": r.oo, "ou": r.ou}
@@ -399,7 +436,7 @@ def _market_only(league: str, days: int) -> str | None:
     import oddsapi
     from value import market_probs
     name = data.LEAGUES[league]["name"]
-    head = f"⚠️ {name}: рейтинг ClubElo недоступен с сервера."
+    head = f"⚠️ {name}: модель сейчас недоступна."
     if not oddsapi.enabled():
         return head + "\nЗапасной режим (линия букмекеров) не работает: не вписан ключ The Odds API (ODDS_API_KEY)."
     try:
@@ -413,7 +450,7 @@ def _market_only(league: str, days: int) -> str | None:
         return (head + f"\nКлюч The Odds API работает ✅, но букмекеры не дают линию на матчи "
                 f"в ближайшие {days} дн. — похоже, у турнира перерыв.")
     out = [f"<b>{data.LEAGUES[league]['name']}</b> — ближайшие матчи",
-           "⚠️ Рейтинг ClubElo сейчас недоступен, поэтому вероятности — только по линии букмекеров "
+           "⚠️ Модель сейчас недоступна, поэтому вероятности — только по линии букмекеров "
            "(без модели и без value-сигналов)."]
     for r in ev.itertuples():
         t = f" {r.time}" if r.time and r.time != "nan" else ""
@@ -433,6 +470,11 @@ def _market_only(league: str, days: int) -> str | None:
 
 def text_team(league: str, query: str) -> str:
     league, (team,) = find_league([query], league)
+    if data.LEAGUES[league]["type"] == "cross":  # статистика — из национальной лиги клуба
+        import crossleague
+        home_league = crossleague.league_of(team)
+        if home_league:
+            return text_team(home_league, team)
     model, df = get(league)
     rating = model.rating()
     cur = set(_current_teams(model, df))
@@ -478,9 +520,9 @@ def _rating_pool(league: str, model: Model, df: pd.DataFrame) -> tuple[list[str]
         teams = set(fx["home"]) | set(fx["away"]) if not fx.empty else set()
         if teams:
             return [t for t in order if t in teams], "участники ближайших матчей"
-        return order[:30], "топ-30 Европы по ClubElo (расписание недоступно)"
+        return order[:30], "топ-30 клубов наших 12 лиг (расписание недоступно)"
     if league == "euro":
-        return order[:30], "топ-30 Европы по ClubElo"
+        return order[:30], "топ-30 клубов наших 12 лиг"
     cur = set(_current_teams(model, df))
     return [t for t in order if t in cur], ""
 
@@ -518,7 +560,7 @@ def text_backtest(league: str) -> str:
         return cached[1]
     _, df = get(league)
     if df.empty:
-        raise UserError("Для лиг по рейтингу ClubElo бэктест недоступен: нет истории матчей с коэффициентами.")
+        raise UserError("Для еврокубков и лиг по рейтингу ClubElo бэктест недоступен: нет истории матчей с коэффициентами.")
     try:
         r = backtest.run(df)
     except ValueError as exc:

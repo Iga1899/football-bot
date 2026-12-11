@@ -67,6 +67,8 @@ def scan(days: int = 3) -> int:
     now = datetime.now().isoformat(timespec="seconds")
     with closing(_db()) as c, c:
         for league in data.LEAGUES:
+            if data.LEAGUES[league].get("hidden"):
+                continue
             try:
                 model, _ = service.get(league)
                 fx = data.load_fixtures(league, days=days)
@@ -109,7 +111,7 @@ def settle() -> int:
         for s in pending:
             if s["league"] not in by_league:
                 try:
-                    if data.LEAGUES.get(s["league"], {}).get("type") == "elo":
+                    if data.LEAGUES.get(s["league"], {}).get("type") in ("elo", "cross"):
                         by_league[s["league"]] = data.elo_results(s["league"])
                     else:
                         by_league[s["league"]] = data.load_results(s["league"], n_seasons=1)

@@ -27,15 +27,22 @@ LEAGUES: dict[str, dict] = {
     "ligue1":     {"name": "Франция — Лига 1",      "code": "F1",  "type": "main"},
     "eredivisie": {"name": "Нидерланды — Эредивизи", "code": "N1", "type": "main"},
     "portugal":   {"name": "Португалия — Примейра", "code": "P1",  "type": "main"},
+    "belgium":    {"name": "Бельгия — Про-лига",    "short": "Бельгия",   "code": "B1",  "type": "main"},
+    "turkey":     {"name": "Турция — Суперлига",    "short": "Турция",    "code": "T1",  "type": "main"},
+    "greece":     {"name": "Греция — Суперлига",    "short": "Греция",    "code": "G1",  "type": "main"},
+    "scotland":   {"name": "Шотландия — Премьершип", "short": "Шотландия", "code": "SC0", "type": "main"},
     # по рейтингу ClubElo (свежая сила команд, без коэффициентов — только прогнозы)
     "upl":        {"name": "Украина — Премьер-лига", "short": "УПЛ 🇺🇦", "type": "elo", "country": "UKR",
                    "odds_sport": "soccer_ukraine_premier_league"},
-    # сила команд — ClubElo, расписание и коэффициенты — The Odds API (нужен ODDS_API_KEY)
-    "ucl":        {"name": "Лига чемпионов", "short": "Лига чемпионов ⭐", "type": "elo", "country": None,
+    # type "cross": общая модель клубов всех лиг выше (crossleague.py);
+    # расписание и коэффициенты еврокубков — The Odds API (нужен ODDS_API_KEY)
+    "ucl":        {"name": "Лига чемпионов", "short": "Лига чемпионов ⭐", "type": "cross",
                    "odds_sport": "soccer_uefa_champs_league", "list_only": True},
-    "uel":        {"name": "Лига Европы", "short": "Лига Европы 🟠", "type": "elo", "country": None,
+    "uel":        {"name": "Лига Европы", "short": "Лига Европы 🟠", "type": "cross",
                    "odds_sport": "soccer_uefa_europa_league", "list_only": True},
-    "euro":       {"name": "Еврокубки (рейтинг ClubElo)", "short": "Любые клубы 🇪🇺", "type": "elo", "country": None},
+    "euro":       {"name": "Еврокубки (клубы 12 лиг)", "short": "Любые клубы 🇪🇺", "type": "cross"},
+    # запасной поиск пары по всем клубам ClubElo (Шахтар, Црвена Звезда и т. п.), в меню не показывается
+    "euro_elo":   {"name": "Еврокубки (рейтинг ClubElo)", "type": "elo", "country": None, "hidden": True},
 }
 
 # Кандидаты колонок с коэффициентами: сначала средние по рынку, потом конкретные букмекеры.
@@ -181,8 +188,38 @@ def _elo_fixtures(info: dict, days: int) -> pd.DataFrame:
     return _from_api(df, with_goals=False) if not df.empty else pd.DataFrame()
 
 
+def _cross_fixtures(info: dict, days: int) -> pd.DataFrame:
+    """Матчи еврокубков из The Odds API; названия приводятся к нашей модели.
+    Клубы, которых нет в наших лигах, остаются с исходным названием (в модели их нет)."""
+    import crossleague
+    import oddsapi
+    if not info.get("odds_sport") or not oddsapi.enabled():
+        return pd.DataFrame()
+    try:
+        ev = oddsapi.events(info["odds_sport"])
+    except oddsapi.OddsError as exc:
+        log.warning("%s: %s", info["name"], exc)
+        return pd.DataFrame()
+    if ev.empty:
+        return ev
+    today = pd.Timestamp(datetime.now().date())
+    ev = ev[(ev["date"] >= today) & (ev["date"] <= today + pd.Timedelta(days=days))].copy()
+    return _map_cross(ev).sort_values(["date", "time"]).reset_index(drop=True)
+
+
+def _map_cross(df: pd.DataFrame) -> pd.DataFrame:
+    import crossleague
+    try:
+        pool = crossleague.europe_model()[0].teams
+    except crossleague.CrossError:
+        return df
+    for col in ("home", "away"):
+        df[col] = [crossleague.map_team(t, pool) or t for t in df[col]]
+    return df
+
+
 def elo_results(league: str) -> pd.DataFrame:
-    """Свежие результаты для лиг на ClubElo (из The Odds API, для дневника)."""
+    """Свежие результаты для лиг без истории матчей (из The Odds API, для дневника)."""
     import clubelo
     import oddsapi
     info = LEAGUES[league]
@@ -191,8 +228,11 @@ def elo_results(league: str) -> pd.DataFrame:
     df = oddsapi.scores(info["odds_sport"])
     if df.empty:
         return empty_results()
-    df["home"] = [clubelo.find_club(t, info.get("country"), 0.7) for t in df["home"]]
-    df["away"] = [clubelo.find_club(t, info.get("country"), 0.7) for t in df["away"]]
+    if info["type"] == "cross":
+        df = _map_cross(df)
+    else:
+        df["home"] = [clubelo.find_club(t, info.get("country"), 0.7) for t in df["home"]]
+        df["away"] = [clubelo.find_club(t, info.get("country"), 0.7) for t in df["away"]]
     return df.dropna(subset=["home", "away", "hg", "ag"])
 
 
@@ -205,8 +245,8 @@ def load_results(league: str, n_seasons: int | None = None) -> pd.DataFrame:
     """Сыгранные матчи лиги за последние n сезонов, отсортированные по дате."""
     info = LEAGUES[league]
     n_seasons = n_seasons or config.SEASONS
-    if info["type"] == "elo":
-        return empty_results()  # у лиг из ClubElo нет истории матчей
+    if info["type"] in ("elo", "cross"):
+        return empty_results()  # у ClubElo и общей модели еврокубков нет своей истории матчей
     if info["type"] == "api":
         import apifootball
         if not apifootball.enabled():
@@ -250,6 +290,8 @@ def load_fixtures(league: str, days: int = 7) -> pd.DataFrame:
     cache = config.CACHE_DIR
     if info["type"] == "elo":
         return _elo_fixtures(info, days)
+    if info["type"] == "cross":
+        return _cross_fixtures(info, days)
     if info["type"] == "api":
         import apifootball
         try:
