@@ -142,12 +142,24 @@ def block(row: dict) -> str:
     """Блок для прогноза матча."""
     fair = lambda k: f"{1 / row[f'p_{k}']:.2f}" if row.get(f"p_{k}") else "—"  # noqa: E731
     lines_ = ["", f"<b>📌 Честная линия {escape(row['sharp'])}</b> (без маржи): "
-              f"П1 {fair('h')} · Х {fair('d')} · П2 {fair('a')} · ТБ {fair('over')} · ТМ {fair('under')}"]
+              f"П1 {fair('h')} · Х {fair('d')} · П2 {fair('a')}"
+              + (f" · ТБ {fair('over')} · ТМ {fair('under')}" if row.get("p_over") == row.get("p_over") and row.get("p_over") else ""),
+              f"Value у вашего букмекера от: П1 {need(row, 'h')} · Х {need(row, 'd')} · П2 {need(row, 'a')}"]
     vals = value_bets(row)
     lines_ += [describe(v) for v in vals] if vals else ["Букмекеров с коэффициентом выше честного на "
                                                         f"{config.PIN_EDGE * 100:.0f}%+ сейчас нет."]
-    lines_.append("<i>Если у вашего букмекера коэффициент выше честного хотя бы на 3% — это value.</i>")
     return "\n".join(lines_)
+
+
+def need(row: dict, k: str) -> str:
+    """Минимальный коэффициент, с которого ставка — value (честный × (1 + PIN_EDGE))."""
+    p = row.get(f"p_{k}")
+    return f"{(1 + config.PIN_EDGE) / p:.2f}" if p and p == p else "—"
+
+
+def _totals(row: dict, fair) -> str:
+    p = row.get("p_over")
+    return f"  ТБ2.5 {fair('over')} ТМ2.5 {fair('under')}" if p and p == p else ""
 
 
 def text_league(league: str, days: int = 7) -> str:
@@ -172,7 +184,8 @@ def text_league(league: str, days: int = 7) -> str:
     for r in df.to_dict("records"):
         fair = lambda k: f"{1 / r[f'p_{k}']:.2f}" if r.get(f"p_{k}") == r.get(f"p_{k}") and r.get(f"p_{k}") else "—"  # noqa: E731
         out += ["", f"📅 {wd[r['date'].weekday()]} {r['date']:%d.%m} {r['time']}  <b>{escape(r['home'])} — {escape(r['away'])}</b>",
-                f"Честные: {fair('h')} / {fair('d')} / {fair('a')}  ТБ {fair('over')} ТМ {fair('under')}"]
+                f"Честные: {fair('h')} / {fair('d')} / {fair('a')}" + _totals(r, fair),
+                f"<i>Value у вашего букмекера от: {need(r, 'h')} / {need(r, 'd')} / {need(r, 'a')}</i>"]
         vals = value_bets(r)
         found += len(vals)
         out += [describe(v) for v in vals]
