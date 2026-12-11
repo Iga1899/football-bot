@@ -77,6 +77,24 @@ python cli.py backtest epl
 Простая модель обычно проигрывает рынку, поэтому сначала смотрите `/backtest`
 и проверяйте сигналы без денег хотя бы пару месяцев.
 
-## Перенос на сервер (потом)
+## Установка на сервер (Linux, работает круглосуточно)
 
-Подойдёт любой VPS с Linux: та же установка, затем запуск как службы (systemd) или в `screen`/`tmux`.
+Зайдите на сервер по SSH и выполните одну команду:
+
+```
+sudo bash -c "$(curl -fsSL https://raw.githubusercontent.com/Iga1899/football-bot/main/deploy.sh)"
+```
+
+Установщик поставит бота как службу `football-bot` в папку `/opt/football-bot`, от отдельного
+пользователя `footballbot`, поэтому другие боты на сервере не затрагиваются.
+Токен он спросит только при первой установке.
+
+**Автообновление:** сервер каждые 5 минут проверяет этот репозиторий на GitHub
+и сам обновляет бота, если появилась новая версия.
+
+Полезные команды на сервере:
+
+- статус: `sudo systemctl status football-bot`
+- логи: `sudo journalctl -u football-bot -f`
+- обновить сразу: `sudo football-bot-update`
+- сменить токен: `sudo nano /opt/football-bot/.env`, затем `sudo systemctl restart football-bot`
