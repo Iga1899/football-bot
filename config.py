@@ -41,3 +41,11 @@ ODDS_TTL_HOURS = _float("ODDS_TTL_HOURS", 12)                # как часто
 # Размер ставки: доля критерия Келли и потолок (в долях банка)
 KELLY_FRACTION = _float("KELLY_FRACTION", 0.25)
 MAX_STAKE = _float("MAX_STAKE", 0.03)
+
+# Сравнение с Pinnacle: перевес над честной (без маржи) линией Pinnacle, с которого показываем value
+PIN_EDGE = _float("PIN_EDGE", 0.03)
+# сколько кредитов The Odds API не трогать ради линий топ-лиг (нужны для ЛЧ/ЛЕ)
+ODDS_RESERVE = int(os.getenv("ODDS_RESERVE", "150"))
+# букмекеры для поиска value (ключи The Odds API через запятую); пусто — все, кроме Pinnacle и бирж
+SOFT_BOOKS = [b.strip() for b in os.getenv("SOFT_BOOKS", "").split(",") if b.strip()]
+

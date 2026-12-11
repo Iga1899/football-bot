@@ -351,6 +351,10 @@ def predict(league: str, home_q: str, away_q: str,
         text += _elo_line(league, home, away)
     if kickoff is not None:
         text += _api_block(league, kickoff, home, away)
+    import pinnacle
+    pin = pinnacle.find(league, home, away)
+    if pin:
+        text += "\n" + pinnacle.block(pin)
     return text, league, home, away, adj
 
 

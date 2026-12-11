@@ -53,6 +53,10 @@ def _db() -> sqlite3.Connection:
     for col in ("last_odds", "close_odds"):  # добавлены позже — дописываем в старую базу
         if col not in cols:
             c.execute(f"ALTER TABLE signals ADD COLUMN {col} REAL")
+    if "source" not in cols:  # 'model' — сигнал модели, 'pinnacle' — коэффициент выше честной линии Pinnacle
+        c.execute("ALTER TABLE signals ADD COLUMN source TEXT DEFAULT 'model'")
+    if "book" not in cols:
+        c.execute("ALTER TABLE signals ADD COLUMN book TEXT")
     return c
 
 
@@ -100,8 +104,8 @@ def scan(days: int = 3) -> list[dict]:
                 # обновим «последний коэффициент» у уже записанных сигналов на этот матч
                 for pick, col in PICK_COL.items():
                     if _valid(odds[col]):
-                        c.execute("UPDATE signals SET last_odds=? WHERE status='pending' AND league=? AND "
-                                  "kickoff=? AND home=? AND away=? AND pick=?",
+                        c.execute("UPDATE signals SET last_odds=? WHERE status='pending' AND source='model' AND "
+                                  "league=? AND kickoff=? AND home=? AND away=? AND pick=?",
                                   (float(odds[col]), league, r.date.strftime("%Y-%m-%d"), r.home, r.away, pick))
                 if r.home not in model.attack or r.away not in model.attack:
                     continue
@@ -142,6 +146,62 @@ def format_new(signals: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def pin_scan(days: int = 3) -> list[dict]:
+    """Поиск value против линии Pinnacle по всем лигам (только на платном тарифе The Odds API)."""
+    import oddsapi
+    import pinnacle
+    if not oddsapi.enabled() or not oddsapi.paid_plan():
+        return []
+    new: list[dict] = []
+    now = datetime.now().isoformat(timespec="seconds")
+    limit = pd.Timestamp.now().normalize() + pd.Timedelta(days=days)
+    leagues = list(pinnacle.SPORTS) + [k for k, v in data.LEAGUES.items() if v.get("odds_sport") and v.get("list_only")]
+    with closing(_db()) as c, c:
+        for league in leagues:
+            try:
+                df = pinnacle.lines(league, priority=False)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("Pinnacle: пропускаю %s: %s", league, exc)
+                continue
+            for r in df.to_dict("records") if not df.empty else []:
+                if r["date"] > limit:
+                    continue
+                ko = r["date"].strftime("%Y-%m-%d")
+                for _, pick, k in pinnacle.OUTCOMES:  # свежая честная линия — для закрытия линии
+                    p = r.get(f"p_{k}")
+                    if p and p == p:
+                        c.execute("UPDATE signals SET last_odds=? WHERE status='pending' AND source='pinnacle' AND "
+                                  "league=? AND kickoff=? AND home=? AND away=? AND pick=?",
+                                  (1 / p, league, ko, r["home"], r["away"], pick))
+                for v in pinnacle.value_bets(r):
+                    cur = c.execute(
+                        "INSERT OR IGNORE INTO signals (created, league, kickoff, home, away, market, pick, odds, "
+                        "p, p_model, p_market, edge, last_odds, source, book) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (now, league, ko, r["home"], r["away"], v["market"], v["pick"], v["odds"], v["p"], None,
+                         v["p"], v["edge"], v["fair"], "pinnacle", v["book"]))
+                    if cur.rowcount:
+                        import value as value_mod
+                        new.append({**v, "league": league, "home": r["home"], "away": r["away"],
+                                    "date": r["date"], "time": r["time"], "stake": value_mod.stake(v["p"], v["odds"])})
+    if new:
+        log.info("Pinnacle: новых сигналов: %d", len(new))
+    return new
+
+
+def format_pin(signals: list[dict]) -> str:
+    wd = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"]
+    lines = [f"🎯 <b>Value против Pinnacle ({len(signals)})</b>"]
+    for s in sorted(signals, key=lambda s: (s["date"], s["league"]))[:15]:
+        info = data.LEAGUES[s["league"]]
+        lines += ["", f"<b>{escape(s['home'])} — {escape(s['away'])}</b>",
+                  f"{info.get('short', info['name'])}, {wd[s['date'].weekday()]} {s['date']:%d.%m} {s['time']}",
+                  f"{s['pick']} @ {s['odds']:.2f} у {escape(s['book'])} — честный {s['fair']:.2f}, "
+                  f"перевес +{s['edge'] * 100:.1f}%, ставка ~{s['stake'] * 100:.1f}% банка"]
+    lines += ["", "<i>Коэффициенты меняются быстро — проверьте у букмекера перед ставкой. "
+              "Если у вашего букмекера коэффициент тоже выше честного на 3%+, это value.</i>"]
+    return "\n".join(lines)
+
+
 # ---------- проверка результатов ----------
 
 def _won(pick: str, hg: int, ag: int) -> bool:
@@ -175,6 +235,8 @@ def settle() -> int:
                 won = _won(s["pick"], hg, ag)
                 close = m.iloc[0].get(PICK_COL[s["pick"]])  # коэффициент закрытия (есть у топ-лиг)
                 close = float(close) if _valid(close) else s["last_odds"]
+                if s["source"] == "pinnacle":  # для сигналов Pinnacle закрытие — его честная линия перед матчем
+                    close = s["last_odds"]
                 c.execute("UPDATE signals SET status=?, score=?, profit=?, close_odds=? WHERE id=?",
                           ("won" if won else "lost", f"{hg}:{ag}", s["odds"] - 1 if won else -1.0, close, s["id"]))
                 done += 1
@@ -243,12 +305,16 @@ def report(days: int = 7) -> str:
         sub = [r for r in closed if r["market"] == market]
         if sub:
             lines.append(f"  • {market}: {_summary(sub)}")
+    pin = [r for r in closed if r["source"] == "pinnacle"]
+    if pin:
+        lines.append(f"  • 🎯 против Pinnacle: {_summary(pin)}")
+        lines.append(f"  • 🤖 сигналы модели: {_summary([r for r in closed if r['source'] != 'pinnacle'])}")
     lines += _clv_lines(closed)
     if week:
         lines += ["", "<b>Результаты за неделю:</b>"]
         for r in sorted(week, key=lambda r: r["kickoff"])[-25:]:
             mark = "✅" if r["status"] == "won" else "❌"
-            lines.append(f"{mark} {r['kickoff'][8:10]}.{r['kickoff'][5:7]} {escape(r['home'])} — "
+            lines.append(f"{mark}{'🎯' if r['source'] == 'pinnacle' else ''} {r['kickoff'][8:10]}.{r['kickoff'][5:7]} {escape(r['home'])} — "
                          f"{escape(r['away'])} {r['score']}: {r['pick']} @ {r['odds']:.2f}"
                          + (f" → {r['close_odds']:.2f}" if _valid(r["close_odds"]) else "")
                          + f" ({r['profit']:+.2f})")

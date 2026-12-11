@@ -18,6 +18,7 @@ from zoneinfo import ZoneInfo
 import config
 import data
 import journal
+import pinnacle
 import service
 import tuning
 from service import UserError
@@ -80,6 +81,8 @@ def kb_matches(league: str, pairs: list[tuple[str, str]], only_value: bool) -> I
     other = ("⚽ Все матчи", cb("m", league)) if only_value else ("💰 Только value", cb("v", league))
     rows.append([InlineKeyboardButton(other[0], callback_data=other[1]),
                  InlineKeyboardButton("🏆 Другая лига", callback_data=cb("lgmenu"))])
+    if pinnacle.sport_of(league):
+        rows.append([InlineKeyboardButton("🎯 Сравнить с Pinnacle", callback_data=cb("pn", league))])
     return InlineKeyboardMarkup(rows)
 
 
@@ -134,6 +137,7 @@ HELP = """<b>Футбольный бот-аналитик</b> ⚽
 
 Прогноз на любую пару — просто напишите: <b>Арсенал - Челси</b> или <b>Inter - Milan</b>.
 Лигу бот определит сам.
+🎯 Под списком матчей — сравнение с Pinnacle: «честный» коэффициент и букмекеры, которые дают больше (/pinnacle).
 Под прогнозом есть кнопки 🔻 — ослабить хозяев или гостей на 10% за нажатие, если у команды травмы или нет основных игроков (составы смотрите на любом сайте).
 
 <i>Прогнозы — это вероятности, а не гарантия. Букмекер всегда в плюсе на дистанции,
@@ -354,6 +358,16 @@ async def job_scan(context: ContextTypes.DEFAULT_TYPE):
         await broadcast(context, journal.format_new(new))
 
 
+async def job_pin_scan(context: ContextTypes.DEFAULT_TYPE):
+    try:
+        new = await asyncio.to_thread(journal.pin_scan)
+    except Exception:  # noqa: BLE001
+        log.exception("Pinnacle: ошибка при поиске")
+        return
+    if new:
+        await broadcast(context, journal.format_pin(new))
+
+
 async def broadcast(context: ContextTypes.DEFAULT_TYPE, text: str) -> None:
     for chat_id in await asyncio.to_thread(journal.chats):
         try:
@@ -392,7 +406,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     league = current_league(context)
     if text.startswith("/"):  # команда, которую Telegram не распознал как команду
         cmd = text[1:].split()[0].split("@")[0].lower() if len(text) > 1 else ""
-        slash = {"tuning": lambda: do_tuning(update), "journal": lambda: run_job(update, journal.report),
+        slash = {"tuning": lambda: do_tuning(update), "pinnacle": lambda: run_job(update, pinnacle.text_league, league), "journal": lambda: run_job(update, journal.report),
                  "matches": lambda: do_matches(update, league, False), "value": lambda: do_matches(update, league, True),
                  "rating": lambda: do_rating(update, league), "backtest": lambda: do_backtest(update, league),
                  "start": lambda: do_help(update, context), "help": lambda: do_help(update, context),
@@ -437,6 +451,8 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
         except Exception:  # noqa: BLE001 — сообщение могло не измениться
             pass
         await do_matches(update, key, False)
+    elif kind == "pn" and len(parts) == 2:
+        await run_job(update, pinnacle.text_league, parts[1])
     elif kind == "tu":
         await do_tuning(update)
     elif kind == "lgmenu":
@@ -464,6 +480,7 @@ async def post_init(app: Application) -> None:
         BotCommand("league", "Выбрать лигу"),
         BotCommand("journal", "Дневник сигналов"),
         BotCommand("tuning", "Настройки модели по всем лигам"),
+        BotCommand("pinnacle", "Сравнить линию текущей лиги с Pinnacle"),
         BotCommand("backtest", "Проверка модели на истории"),
     ])
     log.info("Бот запущен. Откройте его в Telegram и нажмите /start")
@@ -485,11 +502,15 @@ def main() -> None:
     app.add_handler(CommandHandler("backtest", cmd_backtest))
     app.add_handler(CommandHandler("journal", cmd_journal))
     app.add_handler(CommandHandler("tuning", restricted(lambda u, c: do_tuning(u))))
+    app.add_handler(CommandHandler("pinnacle", restricted(
+        lambda u, c: run_job(u, pinnacle.text_league, current_league(c)))))
     app.add_handler(CallbackQueryHandler(on_button))
 
     jq = app.job_queue
     jq.run_repeating(job_scan, interval=3 * 3600, first=90, name="scan")
     jq.run_repeating(job_settle, interval=6 * 3600, first=300, name="settle")
+    # value против Pinnacle: каждые 3 часа (работает только на платном тарифе The Odds API)
+    jq.run_repeating(job_pin_scan, interval=3 * 3600, first=420, name="pin-scan")
     # настройка лиг: через 10 мин после запуска (только устаревшие) и каждую ночь в 05:00
     jq.run_once(job_tune, when=600, name="tune-start")
     jq.run_daily(job_tune, time=dt.time(5, 0, tzinfo=ZoneInfo(config.TIMEZONE)), name="tune")

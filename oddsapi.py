@@ -31,7 +31,8 @@ def enabled() -> bool:
     return bool(config.ODDS_API_KEY)
 
 
-def _call(path: str, params: dict, cache_name: str, ttl_hours: float):
+def _call(path: str, params: dict, cache_name: str, ttl_hours: float, priority: bool = True):
+    """priority=False — необязательный запрос (линии топ-лиг): не тратим последние кредиты месяца."""
     cache = DIR / cache_name
     with _lock:
         DIR.mkdir(parents=True, exist_ok=True)
@@ -44,6 +45,11 @@ def _call(path: str, params: dict, cache_name: str, ttl_hours: float):
                 return cached["data"]
         if not enabled():
             raise OddsError("не задан ключ ODDS_API_KEY (the-odds-api.com)")
+        left_now = remaining_int()
+        if not priority and left_now is not None and left_now < config.ODDS_RESERVE:
+            if cached and "data" in cached:
+                return cached["data"]
+            raise OddsError(f"экономим лимит The Odds API (осталось {left_now} кредитов)")
         try:
             r = requests.get(f"{BASE}/{path}", params={**params, "apiKey": config.ODDS_API_KEY}, timeout=25)
         except Exception as exc:  # noqa: BLE001
@@ -68,6 +74,9 @@ def _call(path: str, params: dict, cache_name: str, ttl_hours: float):
         log.info("The Odds API %s (осталось кредитов: %s)", path, left)
         if left is not None:
             (DIR / "remaining.txt").write_text(str(left))
+            used = r.headers.get("x-requests-used")
+            if used is not None:
+                (DIR / "used.txt").write_text(str(used))
         return data
 
 
@@ -76,14 +85,53 @@ def remaining() -> str:
     return p.read_text() if p.exists() else "?"
 
 
+def remaining_int() -> int | None:
+    try:
+        return int(float((DIR / "remaining.txt").read_text()))
+    except (OSError, ValueError):
+        return None
+
+
+def paid_plan() -> bool:
+    """Платный тариф: в месяце больше кредитов, чем 500 бесплатных."""
+    try:
+        used = int(float((DIR / "used.txt").read_text()))
+    except (OSError, ValueError):
+        used = 0
+    left = remaining_int()
+    return left is not None and left + used > 1000
+
+
+def raw_odds(sport: str, ttl_hours: float | None = None, priority: bool = True) -> list:
+    """Сырые коэффициенты всех букмекеров (регион eu: Pinnacle, Betfair, Unibet, 1xBet, Marathon и др.)."""
+    return _call(f"{sport}/odds", {"regions": "eu", "markets": "h2h,totals", "oddsFormat": "decimal",
+                                   "dateFormat": "iso"}, f"{sport}_odds.json",
+                 config.ODDS_TTL_HOURS if ttl_hours is None else ttl_hours, priority)
+
+
+def by_bookmaker(event: dict) -> dict[str, dict]:
+    """{ключ букмекера: {title, h, d, a, over, under}} для одного матча (тотал 2.5)."""
+    h, a = event["home_team"], event["away_team"]
+    out = {}
+    for b in event.get("bookmakers", []):
+        o = {"title": b.get("title", b["key"])}
+        for m in b.get("markets", []):
+            for oc in m.get("outcomes", []):
+                if m["key"] == "h2h":
+                    o["h" if oc["name"] == h else "a" if oc["name"] == a else "d"] = float(oc["price"])
+                elif m["key"] == "totals" and abs(float(oc.get("point", 0)) - 2.5) < 1e-6:
+                    o["over" if oc["name"] == "Over" else "under"] = float(oc["price"])
+        out[b["key"]] = o
+    return out
+
+
 def _avg(values: list[float]) -> float:
     return round(statistics.mean(values), 2) if values else float("nan")
 
 
 def events(sport: str) -> pd.DataFrame:
     """Ближайшие матчи турнира со средними коэффициентами по букмекерам."""
-    data = _call(f"{sport}/odds", {"regions": "eu", "markets": "h2h,totals", "oddsFormat": "decimal",
-                                   "dateFormat": "iso"}, f"{sport}_odds.json", config.ODDS_TTL_HOURS)
+    data = raw_odds(sport)
     rows = []
     for e in data:
         h, a = e["home_team"], e["away_team"]
