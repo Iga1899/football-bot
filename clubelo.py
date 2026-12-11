@@ -38,15 +38,24 @@ class EloError(Exception):
     pass
 
 
+_DOWN_UNTIL = 0.0     # после неудачи не дёргаем ClubElo 15 минут, чтобы бот не зависал
+_DOWN_MSG = ""
+
+
 def _get_csv(path: str, cache_name: str, ttl_hours: float) -> pd.DataFrame:
     cache = config.CACHE_DIR / "clubelo" / cache_name
     cache.parent.mkdir(parents=True, exist_ok=True)
     if cache.exists() and time.time() - cache.stat().st_mtime < ttl_hours * 3600:
         return pd.read_csv(cache)
+    global _DOWN_UNTIL, _DOWN_MSG
+    if time.time() < _DOWN_UNTIL:
+        if cache.exists():
+            return pd.read_csv(cache)
+        raise EloError(_DOWN_MSG)
     last_exc = None
     for base in URLS:
         try:
-            r = requests.get(f"{base}/{path}", timeout=25, headers={"User-Agent": "football-stats-bot/1.0"})
+            r = requests.get(f"{base}/{path}", timeout=(8, 30), headers={"User-Agent": "football-stats-bot/1.0"})
             r.raise_for_status()
             if len(r.content) < 50:
                 raise EloError("пустой ответ")
@@ -55,10 +64,15 @@ def _get_csv(path: str, cache_name: str, ttl_hours: float) -> pd.DataFrame:
             return df
         except Exception as exc:  # noqa: BLE001
             last_exc = exc
+            if isinstance(exc, (requests.ConnectionError, requests.Timeout)):
+                log.warning("ClubElo %s: %s", base, exc)
+    _DOWN_UNTIL = time.time() + 15 * 60
+    _DOWN_MSG = "сайт рейтингов ClubElo сейчас не отвечает, попробуйте позже"
+    log.warning("ClubElo недоступен: %s", last_exc)
     if cache.exists():
         log.warning("ClubElo недоступен (%s), беру кэш", last_exc)
         return pd.read_csv(cache)
-    raise EloError(f"ClubElo недоступен: {last_exc}")
+    raise EloError(_DOWN_MSG)
 
 
 def ratings() -> pd.DataFrame:
