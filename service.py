@@ -6,6 +6,7 @@ import logging
 import re
 import threading
 import time
+from datetime import datetime
 from html import escape
 
 import pandas as pd
@@ -350,7 +351,14 @@ def text_matches(league: str, days: int = 7, only_value: bool = False) -> str:
 
 def matches(league: str, days: int = 7, only_value: bool = False) -> tuple[str, list[tuple[str, str]]]:
     """Ближайшие матчи: (текст, список пар (хозяева, гости) для кнопок)."""
-    model, df = get(league)
+    try:
+        model, df = get(league)
+    except UserError:
+        if data.LEAGUES[league].get("odds_sport") and not only_value:
+            fallback = _market_only(league, days)
+            if fallback:
+                return fallback, []
+        raise
     fx = data.load_fixtures(league, days=days)
     name = data.LEAGUES[league]["name"]
     if fx.empty:
@@ -384,6 +392,41 @@ def matches(league: str, days: int = 7, only_value: bool = False) -> tuple[str, 
     if only_value and not shown:
         out.append(f"\nНа ближайшие {days} дн. перевеса ≥{config.VALUE_EDGE * 100:.0f}% не найдено.")
     return "\n".join(out), pairs
+
+
+def _market_only(league: str, days: int) -> str | None:
+    """Запасной режим, когда рейтинг ClubElo недоступен: вероятности по линии букмекеров."""
+    import oddsapi
+    from value import market_probs
+    if not oddsapi.enabled():
+        return None
+    try:
+        ev = oddsapi.events(data.LEAGUES[league]["odds_sport"])
+    except oddsapi.OddsError:
+        return None
+    if ev.empty:
+        return None
+    today = pd.Timestamp(datetime.now().date())
+    ev = ev[(ev["date"] >= today) & (ev["date"] <= today + pd.Timedelta(days=days))]
+    if ev.empty:
+        return None
+    out = [f"<b>{data.LEAGUES[league]['name']}</b> — ближайшие матчи",
+           "⚠️ Рейтинг ClubElo сейчас недоступен, поэтому вероятности — только по линии букмекеров "
+           "(без модели и без value-сигналов)."]
+    for r in ev.itertuples():
+        t = f" {r.time}" if r.time and r.time != "nan" else ""
+        out.append(f"\n📅 {WEEKDAYS[r.date.weekday()]} {r.date:%d.%m}{t}  <b>{escape(r.home)} — {escape(r.away)}</b>")
+        p1 = market_probs([r.oh, r.od, r.oa])
+        p2 = market_probs([r.oo, r.ou])
+        line = []
+        if p1:
+            line.append(f"П1 {pct(p1[0])} · Х {pct(p1[1])} · П2 {pct(p1[2])}")
+        if p2:
+            line.append(f"ТБ2.5 {pct(p2[0])}")
+        if line:
+            out.append(" | ".join(line))
+        out.append(f"Коэф.: {_odds(r.oh)} / {_odds(r.od)} / {_odds(r.oa)}  ТБ {_odds(r.oo)} ТМ {_odds(r.ou)}")
+    return "\n".join(out)
 
 
 def text_team(league: str, query: str) -> str:
