@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="600" height="600" viewBox="0 0 600 600">
+<defs>
+  <radialGradient id="bg" cx="50%" cy="35%" r="75%"><stop offset="0" stop-color="#22a06b"/><stop offset="1" stop-color="#0b3d2e"/></radialGradient>
+  <radialGradient id="shine" cx="38%" cy="32%" r="70%"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#d4dde8"/></radialGradient>
+  <linearGradient id="metal" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f4f7fa"/><stop offset="1" stop-color="#b9c6d3"/></linearGradient>
+  <linearGradient id="screen" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#16263a"/><stop offset="1" stop-color="#0a1422"/></linearGradient>
+  <filter id="glow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="6" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+  <linearGradient id="fold" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#000" stop-opacity="0.25"/><stop offset="0.5" stop-color="#fff" stop-opacity="0.08"/><stop offset="1" stop-color="#000" stop-opacity="0.25"/></linearGradient>
+</defs>
+<rect width="600" height="600" fill="url(#bg)"/>
+<g stroke="#ffffff" stroke-opacity="0.10" stroke-width="5" fill="none"><circle cx="300" cy="330" r="235"/><line x1="0" y1="560" x2="600" y2="560"/></g>
+
+<!-- антенна -->
+<line x1="300" y1="118" x2="300" y2="70" stroke="#1b2a3a" stroke-width="10" stroke-linecap="round"/>
+<circle cx="300" cy="62" r="20" fill="#ffd23f" stroke="#1b2a3a" stroke-width="7" filter="url(#glow)"/>
+
+<!-- уши -->
+<rect x="112" y="178" width="40" height="92" rx="16" fill="#ffd23f" stroke="#1b2a3a" stroke-width="8"/>
+<rect x="448" y="178" width="40" height="92" rx="16" fill="#ffd23f" stroke="#1b2a3a" stroke-width="8"/>
+
+<!-- футболка в красно-чёрную полоску -->
+<clipPath id="shirt"><path d="M150 600 L150 470 Q150 420 205 408 L262 398 Q300 425 338 398 L395 408 Q450 420 450 470 L450 600 Z"/></clipPath>
+<g clip-path="url(#shirt)"><rect x="135" y="380" width="30" height="230" fill="#c8102e"/><rect x="165" y="380" width="30" height="230" fill="#111111"/><rect x="195" y="380" width="30" height="230" fill="#c8102e"/><rect x="225" y="380" width="30" height="230" fill="#111111"/><rect x="255" y="380" width="30" height="230" fill="#c8102e"/><rect x="285" y="380" width="30" height="230" fill="#111111"/><rect x="315" y="380" width="30" height="230" fill="#c8102e"/><rect x="345" y="380" width="30" height="230" fill="#111111"/><rect x="375" y="380" width="30" height="230" fill="#c8102e"/><rect x="405" y="380" width="30" height="230" fill="#111111"/><rect x="435" y="380" width="30" height="230" fill="#c8102e"/><rect x="465" y="380" width="30" height="230" fill="#111111"/>
+  <rect x="135" y="380" width="340" height="230" fill="url(#fold)"/>
+</g>
+<path d="M150 600 L150 470 Q150 420 205 408 L262 398 Q300 425 338 398 L395 408 Q450 420 450 470 L450 600 Z" fill="none" stroke="#1b2a3a" stroke-width="9" stroke-linejoin="round"/>
+<path d="M262 398 Q300 425 338 398" fill="none" stroke="#ffffff" stroke-width="7" stroke-linecap="round"/>
+<!-- значок-график на груди -->
+<g transform="translate(205 452)">
+  <rect x="0" y="0" width="58" height="46" rx="9" fill="#ffffff" stroke="#1b2a3a" stroke-width="4"/>
+  <polyline points="9,36 21,26 31,31 46,14" fill="none" stroke="#c8102e" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+  <polygon points="50,9 40,11 47,19" fill="#c8102e"/>
+</g>
+
+<!-- шея -->
+<rect x="268" y="372" width="64" height="40" rx="8" fill="#8fa1b3" stroke="#1b2a3a" stroke-width="8"/>
+
+<!-- голова -->
+<rect x="140" y="115" width="320" height="265" rx="70" fill="url(#metal)" stroke="#1b2a3a" stroke-width="10"/>
+<rect x="178" y="160" width="244" height="170" rx="48" fill="url(#screen)" stroke="#1b2a3a" stroke-width="6"/>
+<!-- глаза -->
+<g filter="url(#glow)" fill="#4cf0c8">
+  <ellipse cx="248" cy="232" rx="26" ry="32"/>
+  <ellipse cx="352" cy="232" rx="26" ry="32"/>
+</g>
+<circle cx="256" cy="220" r="9" fill="#ffffff" opacity="0.9"/>
+<circle cx="360" cy="220" r="9" fill="#ffffff" opacity="0.9"/>
+<!-- улыбка -->
+<path d="M262 288 Q300 314 338 288" fill="none" stroke="#4cf0c8" stroke-width="9" stroke-linecap="round" filter="url(#glow)"/>
+<!-- блик на голове -->
+<path d="M175 150 Q190 128 225 124" fill="none" stroke="#ffffff" stroke-width="9" stroke-linecap="round" opacity="0.8"/>
+
+<!-- мяч -->
+<circle cx="453.3" cy="475.4" r="95" fill="#000" opacity="0.25"/>
+<circle cx="450" cy="470" r="95" fill="url(#shine)"/>
+<clipPath id="bc"><circle cx="450" cy="470" r="95"/></clipPath><g clip-path="url(#bc)">
+<polygon points="450.0,441.8 476.8,461.3 466.6,492.8 433.4,492.8 423.2,461.3" fill="#1b2a3a"/>
+<line x1="450.0" y1="441.8" x2="450.0" y2="388.6" stroke="#1b2a3a" stroke-width="3.8"/>
+<line x1="485.7" y1="420.8" x2="513.8" y2="382.2" stroke="#1b2a3a" stroke-width="3.8"/>
+<line x1="450.0" y1="388.6" x2="485.7" y2="420.8" stroke="#1b2a3a" stroke-width="3.8"/>
+<line x1="527.4" y1="444.8" x2="485.7" y2="420.8" stroke="#1b2a3a" stroke-width="3.8"/>
+<polygon points="466.6,365.7 476.8,397.3 450.0,416.8 423.2,397.3 433.4,365.7" fill="#1b2a3a"/>
+<line x1="476.8" y1="461.3" x2="527.4" y2="444.8" stroke="#1b2a3a" stroke-width="3.8"/>
+<line x1="507.8" y1="488.8" x2="553.3" y2="503.6" stroke="#1b2a3a" stroke-width="3.8"/>
+<line x1="527.4" y1="444.8" x2="507.8" y2="488.8" stroke="#1b2a3a" stroke-width="3.8"/>
+<line x1="497.9" y1="535.9" x2="507.8" y2="488.8" stroke="#1b2a3a" stroke-width="3.8"/>
+<polygon points="554.3,453.6 527.4,473.1 500.6,453.6 510.9,422.0 544.0,422.0" fill="#1b2a3a"/>
+<line x1="466.6" y1="492.8" x2="497.9" y2="535.9" stroke="#1b2a3a" stroke-width="3.8"/>
+<line x1="450.0" y1="530.8" x2="450.0" y2="578.6" stroke="#1b2a3a" stroke-width="3.8"/>
+<line x1="497.9" y1="535.9" x2="450.0" y2="530.8" stroke="#1b2a3a" stroke-width="3.8"/>
+<line x1="402.1" y1="535.9" x2="450.0" y2="530.8" stroke="#1b2a3a" stroke-width="3.8"/>
+<polygon points="497.9,564.1 471.0,544.6 481.3,513.0 514.5,513.0 524.7,544.6" fill="#1b2a3a"/>
+<line x1="433.4" y1="492.8" x2="402.1" y2="535.9" stroke="#1b2a3a" stroke-width="3.8"/>
+<line x1="392.2" y1="488.8" x2="346.7" y2="503.6" stroke="#1b2a3a" stroke-width="3.8"/>
+<line x1="402.1" y1="535.9" x2="392.2" y2="488.8" stroke="#1b2a3a" stroke-width="3.8"/>
+<line x1="372.6" y1="444.8" x2="392.2" y2="488.8" stroke="#1b2a3a" stroke-width="3.8"/>
+<polygon points="375.3,544.6 385.5,513.0 418.7,513.0 429.0,544.6 402.1,564.1" fill="#1b2a3a"/>
+<line x1="423.2" y1="461.3" x2="372.6" y2="444.8" stroke="#1b2a3a" stroke-width="3.8"/>
+<line x1="414.3" y1="420.8" x2="386.2" y2="382.2" stroke="#1b2a3a" stroke-width="3.8"/>
+<line x1="372.6" y1="444.8" x2="414.3" y2="420.8" stroke="#1b2a3a" stroke-width="3.8"/>
+<line x1="450.0" y1="388.6" x2="414.3" y2="420.8" stroke="#1b2a3a" stroke-width="3.8"/>
+<polygon points="356.0,422.0 389.1,422.0 399.4,453.6 372.6,473.1 345.7,453.6" fill="#1b2a3a"/>
+</g><circle cx="450" cy="470" r="95" fill="none" stroke="#1b2a3a" stroke-width="4.3"/>
+</svg>
