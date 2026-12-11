@@ -15,6 +15,9 @@ from aliases import ALIASES, translit
 _EN2RU = str.maketrans("qwertyuiop[]asdfghjkl;'zxcvbnm,.`", "йцукенгшщзхъфывапролджэячсмитьбюё")
 
 
+_UA2RU = str.maketrans({"ё": "е", "і": "и", "ї": "и", "є": "е", "ґ": "г"})
+
+
 def fix_layout(text: str) -> str:
     """Текст, набранный в английской раскладке вместо русской: vbkfy -> милан."""
     return text.lower().translate(_EN2RU)
@@ -67,7 +70,7 @@ def _current_teams(model: Model, df: pd.DataFrame) -> list[str]:
 
 def resolve_team(model: Model, df: pd.DataFrame, query: str, strict: bool = False) -> str:
     """Найти команду по запросу. strict=True — только точные совпадения (для поиска лиги)."""
-    q = " ".join(query.strip().lower().replace("ё", "е").split())
+    q = " ".join(query.strip().lower().translate(_UA2RU).split())
     teams = model.teams
     low = {t.lower(): t for t in teams}
     # варианты запроса: как есть и «не в той раскладке» (vbkfy -> милан)

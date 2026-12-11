@@ -13,6 +13,11 @@ ALIASES: dict[str, list[str]] = {
     "борнмут": ["Bournemouth"], "ноттингем": ["Nott'm Forest"], "лидс": ["Leeds"],
     "бернли": ["Burnley"], "сандерленд": ["Sunderland"], "лестер": ["Leicester"],
     "саутгемптон": ["Southampton"], "ипсвич": ["Ipswich"],
+    "халл": ["Hull"], "галл": ["Hull"], "ковентри": ["Coventry"], "шеффилд юнайтед": ["Sheffield United"],
+    # украинское написание (Г вместо Х, Е вместо Э)
+    "вест гем": ["West Ham"], "тоттенгем": ["Tottenham"], "фулгем": ["Fulham"], "евертон": ["Everton"],
+    "кристал пелас": ["Crystal Palace"], "вулвергемптон": ["Wolves"], "лилль": ["Lille"], "лиль": ["Lille"],
+    "ляйпциг": ["RB Leipzig"], "гоффенгайм": ["Hoffenheim"],
     # Испания
     "реал": ["Real Madrid"], "реал мадрид": ["Real Madrid"], "барселона": ["Barcelona"],
     "барса": ["Barcelona"], "атлетико": ["Ath Madrid"], "атлетик": ["Ath Bilbao"],
@@ -25,7 +30,8 @@ ALIASES: dict[str, list[str]] = {
     "болонья": ["Bologna"], "торино": ["Torino"], "комо": ["Como"],
     "удинезе": ["Udinese"], "дженоа": ["Genoa"], "кальяри": ["Cagliari"], "лечче": ["Lecce"],
     "парма": ["Parma"], "сассуоло": ["Sassuolo"], "верона": ["Verona"], "пиза": ["Pisa"],
-    "кремонезе": ["Cremonese"], "эмполи": ["Empoli"], "монца": ["Monza"], "венеция": ["Venezia"],
+    "кремонезе": ["Cremonese"], "фрозиноне": ["Frosinone"], "сампдория": ["Sampdoria"],
+    "палермо": ["Palermo"], "салернитана": ["Salernitana"], "специя": ["Spezia"], "бари": ["Bari"], "эмполи": ["Empoli"], "монца": ["Monza"], "венеция": ["Venezia"],
     # Германия
     "бавария": ["Bayern Munich"], "боруссия д": ["Dortmund"], "дортмунд": ["Dortmund"],
     "байер": ["Leverkusen"], "леверкузен": ["Leverkusen"], "лейпциг": ["RB Leipzig"],
