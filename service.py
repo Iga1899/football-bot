@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import difflib
+import logging
 import re
 import threading
 import time
@@ -26,6 +27,7 @@ import config
 import data
 from model import Model, fit
 
+log = logging.getLogger(__name__)
 WEEKDAYS = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
 
 _lock = threading.Lock()
@@ -52,6 +54,16 @@ def get(league: str) -> tuple[Model, pd.DataFrame]:
         cached = _models.get(league)
         if cached and time.time() - cached[0] < config.CACHE_HOURS * 3600:
             return cached[1], cached[2]
+        if data.LEAGUES[league]["type"] == "elo":
+            import clubelo
+            country = data.LEAGUES[league].get("country")
+            try:
+                model = clubelo.country_model(country) if country else clubelo.europe_model()
+            except clubelo.EloError as exc:
+                raise UserError(f"{data.LEAGUES[league]['name']}: {exc}") from exc
+            df = data.empty_results()
+            _models[league] = (time.time(), model, df)
+            return model, df
         try:
             df = data.load_results(league)
         except data.DataError as exc:
@@ -64,6 +76,8 @@ def get(league: str) -> tuple[Model, pd.DataFrame]:
 
 def _current_teams(model: Model, df: pd.DataFrame) -> list[str]:
     """Команды, игравшие в последние ~120 дней (т.е. текущий состав лиги)."""
+    if df.empty:
+        return model.teams
     recent = df[df["date"] >= df["date"].max() - pd.Timedelta(days=120)]
     cur = set(recent["home"]) | set(recent["away"])
     return [t for t in model.teams if t in cur] or model.teams
@@ -162,6 +176,8 @@ def guess_pair(text: str, league: str) -> tuple[str, str] | None:
 
 def stale_note(df: pd.DataFrame) -> str:
     """Предупреждение, если последний сыгранный матч в базе слишком старый."""
+    if df.empty:
+        return ""
     last = df["date"].max()
     today = pd.Timestamp.now().normalize()
     # летом (июнь-июль) межсезонье — старые данные нормальны
@@ -221,7 +237,8 @@ def format_prediction(p: dict, df: pd.DataFrame, model: Model, odds: dict | None
             *(_odds(odds.get(k)) for k in ("oh", "od", "oa", "oo", "ou")))]
         vals = _value_lines(p, odds)
         lines += (vals if vals else ["Value-ставок нет."])
-    lines += ["", f"Форма {h}: {_form_short(df, p['home'])}   {a}: {_form_short(df, p['away'])}"]
+    if not df.empty:
+        lines += ["", f"Форма {h}: {_form_short(df, p['home'])}   {a}: {_form_short(df, p['away'])}"]
     few = [t for t in (p["home"], p["away"]) if model.games.get(t, 0) < 8]
     if few:
         lines.append("⚠️ Мало матчей в базе у: " + ", ".join(escape(t) for t in few) +
@@ -258,9 +275,26 @@ def predict(league: str, home_q: str, away_q: str) -> tuple[str, str, str, str]:
             kickoff = row.iloc[0]["date"]
     text = (f"🏆 {data.LEAGUES[league]['name']}\n" + stale_note(df) +
             format_prediction(model.predict(home, away), df, model, odds))
+    if data.LEAGUES[league]["type"] == "elo":
+        text = text.replace("\n", "\n<i>Прогноз по рейтингу ClubElo (текущая сила команд).</i>\n", 1)
+    else:
+        text += _elo_line(league, home, away)
     if kickoff is not None:
         text += _api_block(league, kickoff, home, away)
     return text, league, home, away
+
+
+def _elo_line(league: str, home: str, away: str) -> str:
+    import clubelo
+    try:
+        e = clubelo.second_opinion(league, home, away)
+    except Exception as exc:  # noqa: BLE001 — второе мнение необязательно
+        log.debug("ClubElo: %s", exc)
+        return ""
+    if not e:
+        return ""
+    return (f"\n\n📈 <b>ClubElo</b> (Эло {e['elo_home']:.0f} / {e['elo_away']:.0f}): "
+            f"П1 {pct(e['p_home'])} · Х {pct(e['p_draw'])} · П2 {pct(e['p_away'])}")
 
 
 _INJ_TYPE = {"Missing Fixture": "не сыграет", "Questionable": "под вопросом"}
@@ -331,8 +365,9 @@ def matches(league: str, days: int = 7, only_value: bool = False) -> tuple[str, 
             f"\n📅 {WEEKDAYS[r.date.weekday()]} {r.date:%d.%m}{t}  <b>{escape(r.home)} — {escape(r.away)}</b>",
             f"П1 {pct(p['p_home'])} · Х {pct(p['p_draw'])} · П2 {pct(p['p_away'])} | "
             f"ТБ2.5 {pct(p['p_over25'])} | ОЗ {pct(p['p_btts'])}",
-            f"Коэф.: {_odds(r.oh)} / {_odds(r.od)} / {_odds(r.oa)}  ТБ {_odds(r.oo)} ТМ {_odds(r.ou)}",
         ]
+        if any(o == o for o in (r.oh, r.oo)):  # есть хоть какие-то коэффициенты
+            block.append(f"Коэф.: {_odds(r.oh)} / {_odds(r.od)} / {_odds(r.oa)}  ТБ {_odds(r.oo)} ТМ {_odds(r.ou)}")
         block += vals
         out += block
     if only_value and not shown:
@@ -348,6 +383,11 @@ def text_team(league: str, query: str) -> str:
     rating = rating[rating["team"].isin(cur)].reset_index(drop=True)
     pos = rating.index[rating["team"] == team]
     row = model.rating().set_index("team").loc[team]
+    if df.empty:  # лига из ClubElo: истории матчей нет
+        return "\n".join([f"<b>{escape(team)}</b> — {data.LEAGUES[league]['name']}",
+                           f"Место в рейтинге: {pos[0] + 1 if len(pos) else '—'} из {len(rating)}",
+                           f"Модель по Эло: забивает {row.gf:.2f}, пропускает {row.ga:.2f} за матч "
+                           "(против средней команды)"])
 
     last = df["date"].max()
     season_start = pd.Timestamp(last.year if last.month >= 7 else last.year - 1, 7, 1)
@@ -378,7 +418,8 @@ def rating_teams(league: str) -> list[str]:
     """Команды текущего сезона в порядке рейтинга (для кнопок)."""
     model, df = get(league)
     cur = set(_current_teams(model, df))
-    return [t for t in model.rating()["team"] if t in cur]
+    teams = [t for t in model.rating()["team"] if t in cur]
+    return teams[:30] if league == "euro" else teams
 
 
 def text_rating(league: str) -> str:
@@ -386,6 +427,8 @@ def text_rating(league: str) -> str:
     cur = set(_current_teams(model, df))
     r = model.rating()
     r = r[r["team"].isin(cur)].reset_index(drop=True)
+    if league == "euro":
+        r = r.head(30)
     lines = [stale_note(df) + f"<b>Рейтинг силы — {data.LEAGUES[league]['name']}</b>",
              "<i>голы за/против за матч против средней команды</i>", "<pre>"]
     for i, x in r.iterrows():
@@ -407,6 +450,8 @@ def text_backtest(league: str) -> str:
     if cached and time.time() - cached[0] < 24 * 3600:
         return cached[1]
     _, df = get(league)
+    if df.empty:
+        raise UserError("Для лиг по рейтингу ClubElo бэктест недоступен: нет истории матчей с коэффициентами.")
     try:
         r = backtest.run(df)
     except ValueError as exc:

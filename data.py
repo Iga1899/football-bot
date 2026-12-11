@@ -19,7 +19,7 @@ BASE_URL = "https://www.football-data.co.uk"
 # type "main": файлы по сезонам mmz4281/<сезон>/<код>.csv
 # type "new":  один файл new/<код>.csv со всеми сезонами
 LEAGUES: dict[str, dict] = {
-    "epl":        {"name": "Англия — Премьер-лига", "code": "E0",  "type": "main"},
+    "epl":        {"name": "Англия — Премьер-лига", "short": "АПЛ", "code": "E0",  "type": "main"},
     "champ":      {"name": "Англия — Чемпионшип",   "code": "E1",  "type": "main"},
     "laliga":     {"name": "Испания — Ла Лига",     "code": "SP1", "type": "main"},
     "seriea":     {"name": "Италия — Серия A",      "code": "I1",  "type": "main"},
@@ -27,8 +27,9 @@ LEAGUES: dict[str, dict] = {
     "ligue1":     {"name": "Франция — Лига 1",      "code": "F1",  "type": "main"},
     "eredivisie": {"name": "Нидерланды — Эредивизи", "code": "N1", "type": "main"},
     "portugal":   {"name": "Португалия — Примейра", "code": "P1",  "type": "main"},
-    # из API-Football (нужен API_FOOTBALL_KEY), коэффициентов нет — только прогнозы
-    "upl":        {"name": "Украина — Премьер-лига", "type": "api"},
+    # по рейтингу ClubElo (свежая сила команд, без коэффициентов — только прогнозы)
+    "upl":        {"name": "Украина — Премьер-лига", "short": "УПЛ 🇺🇦", "type": "elo", "country": "UKR"},
+    "euro":       {"name": "Еврокубки (рейтинг ClubElo)", "short": "Еврокубки 🇪🇺", "type": "elo", "country": None},
 }
 
 # Кандидаты колонок с коэффициентами: сначала средние по рынку, потом конкретные букмекеры.
@@ -145,10 +146,17 @@ def _from_api(df: pd.DataFrame, with_goals: bool) -> pd.DataFrame:
     return out.sort_values("date").reset_index(drop=True)
 
 
+def empty_results() -> pd.DataFrame:
+    return pd.DataFrame({c: pd.Series(dtype="datetime64[ns]" if c == "date" else "float")
+                         for c in ["date", "time", "home", "away", "hg", "ag", "hst", "ast"] + _ODDS_COLS})
+
+
 def load_results(league: str, n_seasons: int | None = None) -> pd.DataFrame:
     """Сыгранные матчи лиги за последние n сезонов, отсортированные по дате."""
     info = LEAGUES[league]
     n_seasons = n_seasons or config.SEASONS
+    if info["type"] == "elo":
+        return empty_results()  # у лиг из ClubElo нет истории матчей
     if info["type"] == "api":
         import apifootball
         if not apifootball.enabled():
@@ -190,6 +198,16 @@ def load_fixtures(league: str, days: int = 7) -> pd.DataFrame:
     """Ближайшие матчи лиги (с коэффициентами, если букмекеры уже дали линию)."""
     info = LEAGUES[league]
     cache = config.CACHE_DIR
+    if info["type"] == "elo":
+        import clubelo
+        if not info.get("country"):
+            return pd.DataFrame()
+        try:
+            df = clubelo.country_fixtures(info["country"], days)
+        except clubelo.EloError as exc:
+            log.warning("%s: %s", info["name"], exc)
+            return pd.DataFrame()
+        return _from_api(df, with_goals=False) if not df.empty else pd.DataFrame()
     if info["type"] == "api":
         import apifootball
         try:
