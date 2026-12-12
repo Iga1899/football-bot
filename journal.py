@@ -163,9 +163,9 @@ def bank_text(chat_id: int) -> str:
     diff = b["amount"] - b["start"]
     sign = "🟢" if diff > 0 else "🔴" if diff < 0 else "⚪"
     lines = [f"💰 <b>Условный банк: {b['amount']:,.0f} грн</b>".replace(",", " "),
-             f"Начинали с {b['start']:,.0f} грн" + (f" ({b['started'][8:10]}.{b['started'][5:7]})"
-                                                      if b["started"] > "2001" else "") + f": {sign} {diff:+,.0f} грн "
-             f"({diff / b['start'] * 100:+.1f}%)".replace(",", " ")]
+             (f"Начинали с {b['start']:,.0f} грн".replace(",", " ") +
+              (f" ({b['started'][8:10]}.{b['started'][5:7]})" if b["started"] > "2001" else "") +
+              f": {sign} {diff:+,.0f} грн ".replace(",", " ") + f"({diff / b['start'] * 100:+.1f}%)")]
     if b["n"]:
         lines.append(f"Сыграно ставок: {b['n']}, выиграно {b['won']}")
     if b["in_play"]:
