@@ -395,19 +395,43 @@ def settle() -> list[dict]:
     return done
 
 
-def format_settled(rows: list[dict]) -> str:
-    """🏁 Сообщение об итогах сыгранных ставок."""
-    lines = [f"🏁 <b>Итоги матчей ({len(rows)})</b>", ""]
+def format_settled(rows: list[dict], bank: float | None = None) -> str:
+    """🏁 Итоги сыгранных ставок: сыграла / не сыграла, прибыль или убыток в гривнах."""
+    who = {"my": "Ваша ставка", "pinnacle": "Сигнал 🎯", "model": "Сигнал бота 🤖"}
+    blocks, real_total, units_total = [], 0.0, 0.0
     for r in sorted(rows, key=lambda r: r["kickoff"])[:20]:
         won = r["status"] == "won"
-        units = r["odds"] - 1 if won else -1.0
-        real = ""
+        odds = r["odds"]
+        units = odds - 1 if won else -1.0
+        units_total += units
+        name = who.get(r.get("source"), "Ставка")
+        head = f"✅ <b>{name} сыграла!</b>" if won else f"❌ <b>{name} не сыграла</b>"
+        book = f" у {escape(r['book'])}" if r.get("book") else ""
+        lines = [head, f"{escape(r['home'])} <b>{r['score']}</b> {escape(r['away'])}",
+                 f"{r['pick']} @ {odds:.2f}{book}"]
         if r.get("real_stake"):
-            real = f", 💵 {r['real_stake'] * (r['odds'] - 1) if won else -r['real_stake']:+.0f} грн"
-        lines.append(f"{'✅' if won else '❌'}{MARK.get(r.get('source'), '')} {escape(r['home'])} {r['score']} "
-                     f"{escape(r['away'])} — {r['pick']} @ {r['odds']:.2f} ({units:+.2f} ед.{real})")
-    lines += ["", "<i>Одна ставка ничего не значит — смотрим итог на дистанции в 📒 Дневнике.</i>"]
-    return "\n".join(lines)
+            st = r["real_stake"]
+            res = st * (odds - 1) if won else -st
+            real_total += res
+            lines.append(f"💵 Поставили {st:.0f} грн → " +
+                         (f"<b>прибыль +{res:.0f} грн</b> (вернётся {st * odds:.0f} грн)" if won
+                          else f"<b>убыток −{st:.0f} грн</b>"))
+        else:
+            if bank and r.get("p"):
+                st = max(1, round(bank * value.stake(r["p"], odds)))
+                hint = f"по совету бота это было бы {st} грн"
+            else:
+                st, hint = 100, "если бы поставили 100 грн"
+            res = st * (odds - 1) if won else -st
+            lines.append(f"Учебная ставка (денег не ставили): {hint} → " +
+                         (f"прибыль +{res:.0f} грн" if won else f"убыток −{st:.0f} грн"))
+        blocks.append("\n".join(lines))
+    out = [f"🏁 <b>Итоги матчей</b>", ""] + ["\n\n".join(blocks)]
+    if len(rows) > 1 or real_total:
+        out += ["", f"<b>Итого:</b> {units_total:+.2f} ед. (если ставить по 1 ед. на каждую)"
+                + (f", реальные <b>{real_total:+.0f} грн</b>" if real_total else "")]
+    out += ["", "<i>Одна ставка ничего не значит — смотрим итог на дистанции в 📒 Дневнике.</i>"]
+    return "\n".join(out)
 
 
 # ---------- отчёт ----------

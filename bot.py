@@ -601,8 +601,18 @@ async def job_settle(context: ContextTypes.DEFAULT_TYPE):
     except Exception:  # noqa: BLE001
         log.exception("Дневник: ошибка при проверке результатов")
         return
-    if rows:  # 🏁 итоги сыгранных ставок
-        await broadcast(context, journal.format_settled(rows), auto=True)
+    if not rows:
+        return
+    # 🏁 итоги сыгранных ставок — каждому со своим банком (для суммы в гривнах)
+    off = {c for c, v in await asyncio.to_thread(journal.chats_with, "alerts") if v == "off"}
+    for chat_id in await asyncio.to_thread(journal.chats):
+        if chat_id in off:
+            continue
+        bank = await asyncio.to_thread(journal.get_bank, chat_id)
+        try:
+            await context.bot.send_message(chat_id, journal.format_settled(rows, bank), parse_mode=ParseMode.HTML)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Не отправил итоги в %s: %s", chat_id, exc)
 
 
 async def job_moves(context: ContextTypes.DEFAULT_TYPE):

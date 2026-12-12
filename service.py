@@ -317,7 +317,7 @@ def predict(league: str, home_q: str, away_q: str,
     model, df = get(league)
     if home == away:
         raise UserError("Это одна и та же команда.")
-    odds, kickoff = None, None
+    odds, kickoff, ko_time = None, None, None
     # пара из «Еврокубков» может оказаться матчем ЛЧ или ЛЕ — тогда покажем турнир и коэффициенты
     candidates = [league] + (["ucl", "uel"] if league == "euro" else [])
     for lg in candidates:
@@ -328,6 +328,7 @@ def predict(league: str, home_q: str, away_q: str,
         if not row.empty:
             odds = row.iloc[0][["oh", "od", "oa", "oo", "ou"]].to_dict()
             kickoff = row.iloc[0]["date"]
+            ko_time = row.iloc[0].get("time")
             league = lg
             model, df = get(lg)
             break
@@ -355,6 +356,13 @@ def predict(league: str, home_q: str, away_q: str,
     pin = pinnacle.find(league, home, away)
     if pin:
         text += "\n" + pinnacle.block(pin)
+    import myodds
+    import weather
+    ko = (myodds._kick_ts(pin["date"], pin.get("time")) if pin else
+          myodds._kick_ts(kickoff, ko_time, 2) if kickoff is not None else None)  # football-data: время UK, +2 ч
+    w = weather.line(home, ko)
+    if w:
+        text += "\n\n" + w
     return text, league, home, away, adj
 
 
