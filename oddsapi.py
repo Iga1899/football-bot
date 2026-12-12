@@ -159,9 +159,10 @@ def events(sport: str) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def scores(sport: str) -> pd.DataFrame:
+def scores(sport: str, ttl_hours: float = 24, priority: bool = True) -> pd.DataFrame:
     """Результаты матчей за последние 3 дня."""
-    data = _call(f"{sport}/scores", {"daysFrom": 3, "dateFormat": "iso"}, f"{sport}_scores.json", 24)
+    data = _call(f"{sport}/scores", {"daysFrom": 3, "dateFormat": "iso"}, f"{sport}_scores.json", ttl_hours,
+                 priority=priority)
     rows = []
     for e in data:
         if not e.get("completed") or not e.get("scores"):

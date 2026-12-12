@@ -152,6 +152,9 @@ def _normalize(df: pd.DataFrame, odds_map: dict[str, list[str]], with_goals: boo
     if with_goals:
         for key, cands in ODDS_EARLY.items():
             out[key] = _pick(df, cands)
+    else:
+        for key, cands in ODDS_FREE.items():
+            out[key] = _pick(df, cands)
     out = out.dropna(subset=["date"])
     out = out[(out["home"] != "nan") & (out["away"] != "nan") & (out["home"] != "")]
     if with_goals:
@@ -162,6 +165,12 @@ def _normalize(df: pd.DataFrame, odds_map: dict[str, list[str]], with_goals: boo
 
 
 _ODDS_COLS = ["oh", "od", "oa", "oo", "ou"]
+
+# 🆓 для бесплатных сигналов: линия Pinnacle (p*) и максимальный коэффициент среди контор (m*)
+ODDS_FREE = {
+    "ph": ["PSH"], "pd": ["PSD"], "pa": ["PSA"], "po": ["P>2.5"], "pu": ["P<2.5"],
+    "mh": ["MaxH"], "md": ["MaxD"], "ma": ["MaxA"], "mo": ["Max>2.5"], "mu": ["Max<2.5"],
+}
 
 
 def _from_api(df: pd.DataFrame, with_goals: bool) -> pd.DataFrame:

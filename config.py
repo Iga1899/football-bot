@@ -35,6 +35,7 @@ REPORT_HOUR = int(_float("REPORT_HOUR", 10))       # час отчёта (по �
 TIMEZONE = os.getenv("TIMEZONE", "Europe/Kyiv")
 MORNING_HOUR = int(_float("MORNING_HOUR", 9))      # ☀️ утренняя шпаргалка (по Киеву)
 MORNING_MAX_LEAGUES = int(_float("MORNING_MAX_LEAGUES", 3))  # лиг в шпаргалке за день (экономия кредитов)
+MOVES_HOUR = int(_float("MOVES_HOUR", 15))         # 🔥 дневное обновление линии для «резкого движения» (по Киеву)
 API_FOOTBALL_KEY = os.getenv("API_FOOTBALL_KEY", "").strip()  # ключ api-football.com (необязательно)
 API_DAILY_LIMIT = int(_float("API_DAILY_LIMIT", 95))            # бесплатный тариф: 100 запросов в сутки
 ODDS_API_KEY = os.getenv("ODDS_API_KEY", "").strip()       # ключ the-odds-api.com (ЛЧ, ЛЕ)

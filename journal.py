@@ -323,23 +323,57 @@ def _won(pick: str, hg: int, ag: int) -> bool:
             "ТБ 2.5": hg + ag >= 3, "ТМ 2.5": hg + ag <= 2}[pick]
 
 
-def settle() -> int:
-    """Проверить результаты сыгранных матчей. Возвращает число закрытых сигналов."""
+def _fast_scores(league: str) -> pd.DataFrame:
+    """Свежие результаты из The Odds API (football-data обновляется раз в 1–3 дня). 2 кредита, кэш 3 ч."""
+    import oddsapi
+    import pinnacle
+    sport = pinnacle.sport_of(league)
+    if not sport or not oddsapi.enabled():
+        return pd.DataFrame()
+    try:
+        df = oddsapi.scores(sport, ttl_hours=3, priority=False)
+    except Exception as exc:  # noqa: BLE001
+        log.info("Быстрые результаты %s: %s", league, exc)
+        return pd.DataFrame()
+    if df.empty:
+        return df
+    import crossleague
+    try:
+        pool = pinnacle._team_pool(league)
+    except Exception:  # noqa: BLE001
+        pool = []
+    df["home"] = [crossleague.map_team(t, pool) or t for t in df["home"]]
+    df["away"] = [crossleague.map_team(t, pool) or t for t in df["away"]]
+    return df.dropna(subset=["hg", "ag"])
+
+
+def settle() -> list[dict]:
+    """Проверить результаты сыгранных матчей. Возвращает закрытые сигналы (для уведомлений)."""
     today = datetime.now().strftime("%Y-%m-%d")
-    done = 0
+    done: list[dict] = []
+    now_h = datetime.now().hour
     with closing(_db()) as c, c:
-        pending = c.execute("SELECT * FROM signals WHERE status='pending' AND kickoff < ?", (today,)).fetchall()
+        # сегодняшние матчи — тоже: вечером результат может уже быть
+        pending = c.execute("SELECT * FROM signals WHERE status='pending' AND kickoff <= ?", (today,)).fetchall()
         by_league: dict[str, pd.DataFrame] = {}
         for s in pending:
             if s["league"] not in by_league:
                 try:
                     if data.LEAGUES.get(s["league"], {}).get("type") in ("elo", "cross"):
-                        by_league[s["league"]] = data.elo_results(s["league"])
+                        base = data.elo_results(s["league"])
                     else:
-                        by_league[s["league"]] = data.load_results(s["league"], n_seasons=1)
+                        base = data.load_results(s["league"], n_seasons=1)
                 except Exception as exc:  # noqa: BLE001
                     log.warning("Дневник: нет результатов %s: %s", s["league"], exc)
-                    by_league[s["league"]] = pd.DataFrame()
+                    base = pd.DataFrame()
+                # для ставок «✍️» и «🎯» не ждём football-data: берём свежий счёт (только если матч уже мог закончиться)
+                fresh = pd.DataFrame()
+                if any(p["league"] == s["league"] and p["source"] in ("my", "pinnacle") and
+                       (p["kickoff"] < today or now_h >= 17) for p in pending):
+                    fresh = _fast_scores(s["league"])
+                frames = [f[["date", "home", "away", "hg", "ag"] + [k for k in PICK_COL.values() if k in f.columns]]
+                          for f in (base, fresh) if not f.empty]
+                by_league[s["league"]] = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
             df = by_league[s["league"]]
             ko = pd.Timestamp(s["kickoff"])
             m = df[(df.get("home") == s["home"]) & (df.get("away") == s["away"]) &
@@ -353,13 +387,27 @@ def settle() -> int:
                     close = s["last_odds"]
                 c.execute("UPDATE signals SET status=?, score=?, profit=?, close_odds=? WHERE id=?",
                           ("won" if won else "lost", f"{hg}:{ag}", s["odds"] - 1 if won else -1.0, close, s["id"]))
-                done += 1
+                done.append({**dict(s), "status": "won" if won else "lost", "score": f"{hg}:{ag}"})
             elif ko < pd.Timestamp(today) - pd.Timedelta(days=7):  # матч перенесли / нет данных
                 c.execute("UPDATE signals SET status='void', profit=0 WHERE id=?", (s["id"],))
-                done += 1
     if done:
-        log.info("Дневник: закрыто сигналов: %d", done)
+        log.info("Дневник: закрыто сигналов: %d", len(done))
     return done
+
+
+def format_settled(rows: list[dict]) -> str:
+    """🏁 Сообщение об итогах сыгранных ставок."""
+    lines = [f"🏁 <b>Итоги матчей ({len(rows)})</b>", ""]
+    for r in sorted(rows, key=lambda r: r["kickoff"])[:20]:
+        won = r["status"] == "won"
+        units = r["odds"] - 1 if won else -1.0
+        real = ""
+        if r.get("real_stake"):
+            real = f", 💵 {r['real_stake'] * (r['odds'] - 1) if won else -r['real_stake']:+.0f} грн"
+        lines.append(f"{'✅' if won else '❌'}{MARK.get(r.get('source'), '')} {escape(r['home'])} {r['score']} "
+                     f"{escape(r['away'])} — {r['pick']} @ {r['odds']:.2f} ({units:+.2f} ед.{real})")
+    lines += ["", "<i>Одна ставка ничего не значит — смотрим итог на дистанции в 📒 Дневнике.</i>"]
+    return "\n".join(lines)
 
 
 # ---------- отчёт ----------

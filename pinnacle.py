@@ -164,7 +164,10 @@ def lines(league: str, priority: bool = False, ttl: float | None = None) -> pd.D
     if df.empty:
         return df
     today = pd.Timestamp.now().normalize()
-    return df[df["date"] >= today].sort_values(["date", "time"]).reset_index(drop=True)
+    df = df[df["date"] >= today].sort_values(["date", "time"]).reset_index(drop=True)
+    import alerts
+    alerts.record(league, df)  # история линии — для 🔥 «резкого движения»
+    return df
 
 
 def find(league: str, home: str, away: str, ttl: float | None = None) -> dict | None:

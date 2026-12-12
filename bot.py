@@ -19,6 +19,7 @@ from zoneinfo import ZoneInfo
 
 import config
 import data
+import alerts
 import journal
 import myodds
 import pinnacle
@@ -172,6 +173,7 @@ HELP = """<b>Футбольный бот-аналитик</b> ⚽
 💰 /bank 2000 — укажите банк в гривнах, и бот будет писать ставку в грн.
 ⏰ Под прогнозом — «Напомнить за 2 ч»: бот пришлёт свежую шпаргалку перед матчем.
 ☀️ /morning — каждое утро матчи дня и пороги «Value от» по выбранным лигам.
+🔔 Бот сам присылает: 🔥 резкое движение линии, 🆓 «обратите внимание», 🏁 итоги ваших ставок (/alerts).
 💵 Под ✅-ставкой — «Я поставил»: бот посчитает вашу реальную прибыль в гривнах (в 📒 Дневнике).
 Под прогнозом есть кнопки 🔻 — ослабить хозяев или гостей на 10% за нажатие, если у команды травмы или нет основных игроков (составы смотрите на любом сайте).
 
@@ -359,6 +361,22 @@ async def do_morning(update, context):
                        "(только те, где сегодня есть матчи).</i>", kb_morning(chosen))
 
 
+async def do_alerts(update, arg: str = ""):
+    chat_id = update.effective_chat.id
+    a = arg.strip().lower()
+    if a in ("off", "выкл", "нет", "0"):
+        await asyncio.to_thread(journal.set_pref, chat_id, "alerts", "off")
+    elif a in ("on", "вкл", "да", "1"):
+        await asyncio.to_thread(journal.set_pref, chat_id, "alerts", None)
+    on = await asyncio.to_thread(journal.get_pref, chat_id, "alerts") != "off"
+    await send(update, "🔔 <b>Автосигналы</b> — бот сам присылает, без вашего запроса:\n"
+                       "🔥 резкое движение линии Pinnacle (профи ставят или вышла новость);\n"
+                       "🆓 «обратите внимание»: где-то дают коэффициент выше честного (бесплатные данные);\n"
+                       "🏁 итоги матчей по вашим ставкам сразу после игры.\n\n"
+                       f"Сейчас: <b>{'включены ✅' if on else 'выключены 🔕'}</b>\n"
+                       f"{'Выключить: /alerts off' if on else 'Включить: /alerts on'}")
+
+
 async def do_watch(update):
     rows = await asyncio.to_thread(myodds.watch_list, update.effective_chat.id)
     markup = None if rows.startswith("👀 Сейчас ни") else InlineKeyboardMarkup(
@@ -455,6 +473,11 @@ async def cmd_bank(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 @restricted
+async def cmd_alerts(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await do_alerts(update, " ".join(context.args))
+
+
+@restricted
 async def cmd_morning(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await do_morning(update, context)
 
@@ -491,8 +514,12 @@ async def job_pin_scan(context: ContextTypes.DEFAULT_TYPE):
         await broadcast(context, journal.format_pin(new))
 
 
-async def broadcast(context: ContextTypes.DEFAULT_TYPE, text: str) -> None:
+async def broadcast(context: ContextTypes.DEFAULT_TYPE, text: str, auto: bool = False) -> None:
+    """Разослать всем подписчикам. auto=True — автосигналы (🔥🆓🏁), их можно выключить командой /alerts."""
+    off = {c for c, v in await asyncio.to_thread(journal.chats_with, "alerts") if v == "off"} if auto else set()
     for chat_id in await asyncio.to_thread(journal.chats):
+        if chat_id in off:
+            continue
         try:
             await context.bot.send_message(chat_id, await asyncio.to_thread(journal.with_uah, text, chat_id),
                                            parse_mode=ParseMode.HTML)
@@ -570,13 +597,48 @@ async def job_tune(context: ContextTypes.DEFAULT_TYPE):
 
 async def job_settle(context: ContextTypes.DEFAULT_TYPE):
     try:
-        await asyncio.to_thread(journal.settle)
+        rows = await asyncio.to_thread(journal.settle)
     except Exception:  # noqa: BLE001
         log.exception("Дневник: ошибка при проверке результатов")
+        return
+    if rows:  # 🏁 итоги сыгранных ставок
+        await broadcast(context, journal.format_settled(rows), auto=True)
+
+
+async def job_moves(context: ContextTypes.DEFAULT_TYPE):
+    """🔥 Раз в час: не было ли резкого движения линии Pinnacle (кредиты не тратит)."""
+    try:
+        text = await asyncio.to_thread(alerts.moves)
+    except Exception:  # noqa: BLE001
+        log.exception("Ошибка поиска движения линии")
+        return
+    if text:
+        await broadcast(context, text, auto=True)
+
+
+async def job_refresh(context: ContextTypes.DEFAULT_TYPE):
+    """🔥 Днём ещё раз взять линию Pinnacle по лигам из утренней шпаргалки — чтобы увидеть движение за день."""
+    leagues = sorted({k for _, v in await asyncio.to_thread(journal.chats_with, "morning") for k in v.split(",") if k})
+    try:
+        await asyncio.to_thread(alerts.refresh, leagues[:config.MORNING_MAX_LEAGUES])
+    except Exception:  # noqa: BLE001
+        log.exception("Ошибка дневного обновления линии")
+    await job_moves(context)
+
+
+async def job_free(context: ContextTypes.DEFAULT_TYPE):
+    """🆓 Value по бесплатным данным football-data (без кредитов The Odds API)."""
+    try:
+        text = await asyncio.to_thread(alerts.free_scan)
+    except Exception:  # noqa: BLE001
+        log.exception("Ошибка бесплатных сигналов")
+        return
+    if text:
+        await broadcast(context, text, auto=True)
 
 
 async def job_report(context: ContextTypes.DEFAULT_TYPE):
-    await asyncio.to_thread(journal.settle)
+    await job_settle(context)
     text = await asyncio.to_thread(journal.report)
     await broadcast(context, text)
 
@@ -590,6 +652,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         cmd = text[1:].split()[0].split("@")[0].lower() if len(text) > 1 else ""
         arg = text.split(maxsplit=1)[1] if len(text.split(maxsplit=1)) > 1 else ""
         slash = {"bank": lambda: do_bank(update, arg), "watch": lambda: do_watch(update),
+                 "alerts": lambda: do_alerts(update, arg),
                  "morning": lambda: do_morning(update, context),
                  "tuning": lambda: do_tuning(update), "pinnacle": lambda: run_job(update, pinnacle.text_league, league), "journal": lambda: run_job(update, journal.report),
                  "matches": lambda: do_matches(update, league, False), "value": lambda: do_matches(update, league, True),
@@ -725,6 +788,7 @@ async def post_init(app: Application) -> None:
         BotCommand("bank", "Банк в гривнах — ставка в грн"),
         BotCommand("watch", "Слежка за моими коэффициентами"),
         BotCommand("morning", "Утренняя шпаргалка на матчи дня"),
+        BotCommand("alerts", "Автосигналы: 🔥 движение линии, 🆓, итоги"),
         BotCommand("tuning", "Настройки модели по всем лигам"),
         BotCommand("pinnacle", "Сравнить линию текущей лиги с Pinnacle"),
         BotCommand("backtest", "Проверка модели на истории"),
@@ -750,6 +814,7 @@ def main() -> None:
     app.add_handler(CommandHandler("bank", cmd_bank))
     app.add_handler(CommandHandler("watch", cmd_watch))
     app.add_handler(CommandHandler("morning", cmd_morning))
+    app.add_handler(CommandHandler("alerts", cmd_alerts))
     app.add_handler(CommandHandler("tuning", restricted(lambda u, c: do_tuning(u))))
     app.add_handler(CommandHandler("pinnacle", restricted(
         lambda u, c: run_job(u, pinnacle.text_league, current_league(c)))))
@@ -757,7 +822,10 @@ def main() -> None:
 
     jq = app.job_queue
     jq.run_repeating(job_scan, interval=3 * 3600, first=90, name="scan")
-    jq.run_repeating(job_settle, interval=6 * 3600, first=300, name="settle")
+    jq.run_repeating(job_settle, interval=2 * 3600, first=300, name="settle")
+    jq.run_repeating(job_moves, interval=3600, first=500, name="moves")
+    jq.run_repeating(job_free, interval=6 * 3600, first=900, name="free")
+    jq.run_daily(job_refresh, time=dt.time(config.MOVES_HOUR, 0, tzinfo=ZoneInfo(config.TIMEZONE)), name="refresh")
     jq.run_repeating(job_watch, interval=3600, first=240, name="watch")
     jq.run_repeating(job_remind, interval=600, first=60, name="remind")
     jq.run_daily(job_morning, time=dt.time(config.MORNING_HOUR, 0, tzinfo=ZoneInfo(config.TIMEZONE)), name="morning")
