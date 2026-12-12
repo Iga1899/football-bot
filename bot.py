@@ -127,9 +127,27 @@ def kb_prediction(league: str, home: str, away: str, adj: tuple[int, int] = (0, 
         rows.append(fix)
     if any(adj) and (d := cb("a", league, home, away, "0/0")):
         rows.append([InlineKeyboardButton("↩️ Без поправки", callback_data=d)])
-    if d := cb("my", league, home, away, f"{hx}/{ax}"):
-        rows.append([InlineKeyboardButton("✍️ Мой коэффициент", callback_data=d)])
+    extra = [InlineKeyboardButton(label, callback_data=d) for label, d in (
+        ("✍️ Мой коэффициент", cb("my", league, home, away, f"{hx}/{ax}")),
+        ("⏰ Напомнить за 2 ч", cb("rm", league, home, away))) if d]
+    if extra:
+        rows.append(extra)
     rows.append([InlineKeyboardButton("⚽ Все матчи лиги", callback_data=cb("m", league))])
+    return InlineKeyboardMarkup(rows)
+
+
+def kb_bets(bets: list[tuple[int, str]]) -> InlineKeyboardMarkup | None:
+    """💵 Кнопки «Я поставил» под ✅-ставками."""
+    btns = [[InlineKeyboardButton(f"💵 Я поставил: {label}", callback_data=f"bet|{sid}")] for sid, label in bets[:5]]
+    return InlineKeyboardMarkup(btns) if btns else None
+
+
+def kb_morning(chosen: list[str]) -> InlineKeyboardMarkup:
+    btns = [InlineKeyboardButton(("✅ " if k in chosen else "▫️ ") + info.get("short", info["name"]),
+                                 callback_data=f"mo|{k}")
+            for k, info in data.LEAGUES.items() if k in pinnacle.SPORTS]
+    rows = [btns[i:i + 2] for i in range(0, len(btns), 2)]
+    rows.append([InlineKeyboardButton("🔕 Выключить шпаргалку", callback_data="mo|off")])
     return InlineKeyboardMarkup(rows)
 
 
@@ -152,6 +170,9 @@ HELP = """<b>Футбольный бот-аналитик</b> ⚽
 ✍️ Под прогнозом — «Мой коэффициент»: напишите коэффициент вашего букмекера (Favbet, Parimatch…), например <b>П1 2.55</b>, и бот скажет, value это или нет.
 👀 Если до value не хватает немного, бот следит за вашим коэффициентом и напишет, когда он станет выгодным (/watch).
 💰 /bank 2000 — укажите банк в гривнах, и бот будет писать ставку в грн.
+⏰ Под прогнозом — «Напомнить за 2 ч»: бот пришлёт свежую шпаргалку перед матчем.
+☀️ /morning — каждое утро матчи дня и пороги «Value от» по выбранным лигам.
+💵 Под ✅-ставкой — «Я поставил»: бот посчитает вашу реальную прибыль в гривнах (в 📒 Дневнике).
 Под прогнозом есть кнопки 🔻 — ослабить хозяев или гостей на 10% за нажатие, если у команды травмы или нет основных игроков (составы смотрите на любом сайте).
 
 <i>Прогнозы — это вероятности, а не гарантия. Букмекер всегда в плюсе на дистанции,
@@ -299,6 +320,45 @@ async def do_bank(update, arg: str = ""):
                "<i>Больше этой суммы на одну ставку не ставьте, даже если очень хочется.</i>")
 
 
+async def do_real_stake(update, signal_id: int, amount: float):
+    r = await asyncio.to_thread(journal.set_real_stake, signal_id, amount if amount > 0 else None)
+    if not r:
+        await send(update, "⚠️ Не нашёл эту ставку в дневнике.")
+    elif amount <= 0:
+        await send(update, f"💵 Убрал реальную ставку: {r['pick']} @ {r['odds']:.2f} снова только учебная.")
+    else:
+        await send(update, f"💵 Записал реальную ставку: <b>{escape(r['home'])} — {escape(r['away'])}</b>, "
+                           f"{r['pick']} @ {r['odds']:.2f} — <b>{amount:.0f} грн</b>.\n"
+                           f"Если сыграет: +{amount * (r['odds'] - 1):.0f} грн, если нет: −{amount:.0f} грн.\n"
+                           "<i>Итог по реальным ставкам — в 📒 Дневнике, раздел «💵 Ваши реальные ставки».</i>")
+
+
+async def ask_real_stake(update, context, signal_id: int):
+    rows = await asyncio.to_thread(journal.get_signal, signal_id)
+    if not rows:
+        await send(update, "⚠️ Не нашёл эту ставку в дневнике.")
+        return
+    context.chat_data["bet"] = {"id": signal_id, "ts": time.time()}
+    bank = await asyncio.to_thread(journal.get_bank, update.effective_chat.id)
+    import value
+    hint = (f"\nБот советует около <b>{max(1, round(bank * value.stake(rows['p'], rows['odds'])))} грн</b> "
+            "(по вашему банку)." if bank and rows.get("p") else "\nСовет: не больше 2–3% вашего банка (/bank).")
+    await send(update, f"💵 {rows['pick']} @ {rows['odds']:.2f} — сколько гривен поставили? Напишите число, "
+                       f"например <b>40</b>.{hint}")
+
+
+async def do_morning(update, context):
+    chat_id = update.effective_chat.id
+    cur = await asyncio.to_thread(journal.get_pref, chat_id, "morning")
+    chosen = cur.split(",") if cur else []
+    state = (f"Сейчас включена: {', '.join(data.LEAGUES[k].get('short', data.LEAGUES[k]['name']) for k in chosen if k in data.LEAGUES)}"
+             if chosen else "Сейчас выключена.")
+    await send(update, f"☀️ <b>Утренняя шпаргалка</b> — каждый день в {config.MORNING_HOUR}:00: матчи дня и пороги "
+                       f"«Value у вашего букмекера от».\n{state}\n\nНажмите на лиги, которые хотите получать. "
+                       f"<i>На бесплатном ключе The Odds API — не больше {config.MORNING_MAX_LEAGUES} лиг в день "
+                       "(только те, где сегодня есть матчи).</i>", kb_morning(chosen))
+
+
 async def do_watch(update):
     rows = await asyncio.to_thread(myodds.watch_list, update.effective_chat.id)
     markup = None if rows.startswith("👀 Сейчас ни") else InlineKeyboardMarkup(
@@ -395,6 +455,11 @@ async def cmd_bank(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 @restricted
+async def cmd_morning(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await do_morning(update, context)
+
+
+@restricted
 async def cmd_watch(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await do_watch(update)
 
@@ -442,12 +507,55 @@ async def job_watch(context: ContextTypes.DEFAULT_TYPE):
     except Exception:  # noqa: BLE001
         log.exception("Ошибка слежки за коэффициентами")
         return
-    for chat_id, text in found:
+    for chat_id, text, bets in found:
         try:
             await context.bot.send_message(chat_id, await asyncio.to_thread(journal.with_uah, text, chat_id),
-                                           parse_mode=ParseMode.HTML)
+                                           parse_mode=ParseMode.HTML, reply_markup=kb_bets(bets))
         except Exception as exc:  # noqa: BLE001
             log.warning("Не отправил слежку в %s: %s", chat_id, exc)
+
+
+async def job_remind(context: ContextTypes.DEFAULT_TYPE):
+    """⏰ За 2 часа до матча — свежий прогноз и шпаргалка тем, кто нажал «Напомнить»."""
+    try:
+        due = await asyncio.to_thread(myodds.due_reminders)
+    except Exception:  # noqa: BLE001
+        log.exception("Ошибка напоминаний")
+        return
+    for r in due:
+        def build(r=r):
+            try:
+                pinnacle.lines(r["league"], ttl=1)  # свежая линия Pinnacle перед матчем
+            except Exception as exc:  # noqa: BLE001
+                log.info("Напоминание: Pinnacle %s: %s", r["league"], exc)
+            return service.predict(r["league"], r["home"], r["away"])
+        try:
+            text, league, home, away, adj = await asyncio.to_thread(build)
+            text = (f"⏰ <b>Скоро матч!</b> Начало в {r['kickoff'][11:]}.\n"
+                    "Сверьте коэффициенты вашей конторы со строкой «Value у вашего букмекера от».\n\n" + text)
+            await context.bot.send_message(r["chat_id"], await asyncio.to_thread(journal.with_uah, text, r["chat_id"]),
+                                           parse_mode=ParseMode.HTML, disable_web_page_preview=True,
+                                           reply_markup=kb_prediction(league, home, away, adj))
+        except Exception:  # noqa: BLE001
+            log.exception("Не отправил напоминание %s", r)
+
+
+async def job_morning(context: ContextTypes.DEFAULT_TYPE):
+    """☀️ Утренняя шпаргалка по выбранным лигам."""
+    cache: dict[str, str | None] = {}
+    for chat_id, leagues in await asyncio.to_thread(journal.chats_with, "morning"):
+        if not leagues:
+            continue
+        try:
+            if leagues not in cache:
+                cache[leagues] = await asyncio.to_thread(pinnacle.text_today, leagues.split(","),
+                                                         config.MORNING_MAX_LEAGUES)
+            text = cache[leagues]
+            if text:
+                await context.bot.send_message(chat_id, await asyncio.to_thread(journal.with_uah, text, chat_id),
+                                               parse_mode=ParseMode.HTML)
+        except Exception:  # noqa: BLE001
+            log.exception("Не отправил шпаргалку в %s", chat_id)
 
 
 async def job_tune(context: ContextTypes.DEFAULT_TYPE):
@@ -482,6 +590,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         cmd = text[1:].split()[0].split("@")[0].lower() if len(text) > 1 else ""
         arg = text.split(maxsplit=1)[1] if len(text.split(maxsplit=1)) > 1 else ""
         slash = {"bank": lambda: do_bank(update, arg), "watch": lambda: do_watch(update),
+                 "morning": lambda: do_morning(update, context),
                  "tuning": lambda: do_tuning(update), "pinnacle": lambda: run_job(update, pinnacle.text_league, league), "journal": lambda: run_job(update, journal.report),
                  "matches": lambda: do_matches(update, league, False), "value": lambda: do_matches(update, league, True),
                  "rating": lambda: do_rating(update, league), "backtest": lambda: do_backtest(update, league),
@@ -503,8 +612,17 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     }
     if text in menu:
         context.chat_data.pop("my", None)
+        context.chat_data.pop("bet", None)
         await menu[text]()
         return
+    bet = context.chat_data.get("bet")
+    if bet and time.time() - bet["ts"] < MY_TTL:
+        m = re.match(r"^(\d+(?:[.,]\d+)?)\s*(?:грн|uah|₴)?$", text.lower())
+        if m:
+            context.chat_data.pop("bet", None)
+            await do_real_stake(update, bet["id"], float(m.group(1).replace(",", ".")))
+            return
+        context.chat_data.pop("bet", None)
     m = re.match(r"(?i)^(?:банк|bank)\s*(\d[\d\s.,]*)?\s*(?:грн|uah)?$", text)
     if m:
         await do_bank(update, m.group(1) or "")
@@ -513,7 +631,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if my and time.time() - my["ts"] < MY_TTL:
         if myodds.parse(text)[0]:
             await run_job(update, myodds.check, my["league"], my["home"], my["away"], my["adj"], text,
-                          update.effective_chat.id)
+                          update.effective_chat.id, keyboard=lambda r: kb_bets(r[1]))
             return
         context.chat_data.pop("my", None)  # написали что-то другое — дальше как обычно
     elif myodds.parse(text)[0] and not SPLIT_RE.search(text):
@@ -545,6 +663,28 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await do_matches(update, key, False)
     elif kind == "pn" and len(parts) == 2:
         await run_job(update, pinnacle.text_league, parts[1])
+    elif kind == "bet" and len(parts) == 2 and parts[1].isdigit():
+        await ask_real_stake(update, context, int(parts[1]))
+    elif kind == "rm" and len(parts) == 4:
+        await run_job(update, myodds.add_reminder, update.effective_chat.id, parts[1], parts[2], parts[3])
+    elif kind == "mo" and len(parts) == 2:
+        chat_id = update.effective_chat.id
+        cur = await asyncio.to_thread(journal.get_pref, chat_id, "morning")
+        chosen = cur.split(",") if cur else []
+        if parts[1] == "off":
+            chosen = []
+        elif parts[1] in chosen:
+            chosen.remove(parts[1])
+        elif parts[1] in data.LEAGUES:
+            chosen.append(parts[1])
+        await asyncio.to_thread(journal.set_pref, chat_id, "morning", ",".join(chosen) or None)
+        if parts[1] == "off" or not chosen:
+            await send(update, "🔕 Утренняя шпаргалка выключена. Включить — /morning")
+        else:
+            try:
+                await q.edit_message_reply_markup(kb_morning(chosen))
+            except Exception:  # noqa: BLE001
+                pass
     elif kind == "uw":
         n = await asyncio.to_thread(myodds.watch_clear, update.effective_chat.id)
         await send(update, f"🚫 Слежка отменена ({n}).")
@@ -584,6 +724,7 @@ async def post_init(app: Application) -> None:
         BotCommand("journal", "Дневник сигналов"),
         BotCommand("bank", "Банк в гривнах — ставка в грн"),
         BotCommand("watch", "Слежка за моими коэффициентами"),
+        BotCommand("morning", "Утренняя шпаргалка на матчи дня"),
         BotCommand("tuning", "Настройки модели по всем лигам"),
         BotCommand("pinnacle", "Сравнить линию текущей лиги с Pinnacle"),
         BotCommand("backtest", "Проверка модели на истории"),
@@ -608,6 +749,7 @@ def main() -> None:
     app.add_handler(CommandHandler("journal", cmd_journal))
     app.add_handler(CommandHandler("bank", cmd_bank))
     app.add_handler(CommandHandler("watch", cmd_watch))
+    app.add_handler(CommandHandler("morning", cmd_morning))
     app.add_handler(CommandHandler("tuning", restricted(lambda u, c: do_tuning(u))))
     app.add_handler(CommandHandler("pinnacle", restricted(
         lambda u, c: run_job(u, pinnacle.text_league, current_league(c)))))
@@ -617,6 +759,8 @@ def main() -> None:
     jq.run_repeating(job_scan, interval=3 * 3600, first=90, name="scan")
     jq.run_repeating(job_settle, interval=6 * 3600, first=300, name="settle")
     jq.run_repeating(job_watch, interval=3600, first=240, name="watch")
+    jq.run_repeating(job_remind, interval=600, first=60, name="remind")
+    jq.run_daily(job_morning, time=dt.time(config.MORNING_HOUR, 0, tzinfo=ZoneInfo(config.TIMEZONE)), name="morning")
     # value против Pinnacle: каждые 3 часа (работает только на платном тарифе The Odds API)
     jq.run_repeating(job_pin_scan, interval=3 * 3600, first=420, name="pin-scan")
     # настройка лиг: через 10 мин после запуска (только устаревшие) и каждую ночь в 05:00

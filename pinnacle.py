@@ -257,3 +257,44 @@ def text_league(league: str, days: int = 7) -> str:
         out += ["", "Value по сравнению с Pinnacle сейчас нет — букмекеры не ошибаются."]
     out += ["", f"<i>Осталось кредитов The Odds API: {oddsapi.remaining()}</i>"]
     return "\n".join(out)
+
+
+def text_today(leagues: list[str], max_leagues: int = 3) -> str | None:
+    """☀️ Утренняя шпаргалка: матчи сегодня и пороги «Value у вашего букмекера от».
+    Чтобы экономить кредиты The Odds API, Pinnacle запрашиваем только для лиг, где сегодня есть матчи
+    (расписание берём из бесплатного football-data), и не больше max_leagues лиг."""
+    if not oddsapi.enabled():
+        return None
+    today = pd.Timestamp.now(tz=config.TIMEZONE).tz_localize(None).normalize()
+    out, used, found = [], 0, 0
+    for league in leagues:
+        if league not in data.LEAGUES or not sport_of(league) or used >= max_leagues:
+            continue
+        try:
+            fx = data.load_fixtures(league, days=1)
+            if fx.empty or not (fx["date"].dt.normalize() == today).any():
+                continue
+            used += 1
+            df = lines(league, priority=False)
+        except Exception as exc:  # noqa: BLE001
+            log.info("Шпаргалка %s: %s", league, exc)
+            continue
+        df = df[df["date"] == today] if not df.empty else df
+        if df.empty:
+            continue
+        info = data.LEAGUES[league]
+        out += ["", f"🏆 <b>{info['name']}</b>"]
+        for r in df.to_dict("records"):
+            out += [f"<b>{r['time']}</b> {escape(r['home'])} — {escape(r['away'])}",
+                    f"   от: П1 {need(r, 'h')} · Х {need(r, 'd')} · П2 {need(r, 'a')}"
+                    + _need_tot(r, " · ТБ {} · ТМ {}")]
+            vals = value_bets(r)
+            found += len(vals)
+            out += ["   " + describe(v) for v in vals]
+    if not out:
+        return None
+    head = ["☀️ <b>Шпаргалка на сегодня</b>",
+            "<i>Value у вашего букмекера — если коэффициент не ниже этих чисел. "
+            "Сверьте с сайтом-сравнением, нашли — проверьте через «✍️ Мой коэффициент».</i>"]
+    tail = ["", f"<i>Осталось кредитов The Odds API: {oddsapi.remaining()}. Настроить лиги или выключить — /morning</i>"]
+    return "\n".join(head + out + tail)

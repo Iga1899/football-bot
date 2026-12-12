@@ -50,6 +50,16 @@ def _db() -> sqlite3.Connection:
     );
     CREATE TABLE IF NOT EXISTS chats (chat_id INTEGER PRIMARY KEY, created TEXT);
     CREATE TABLE IF NOT EXISTS bank (chat_id INTEGER PRIMARY KEY, amount REAL NOT NULL);
+    CREATE TABLE IF NOT EXISTS prefs (chat_id INTEGER NOT NULL, key TEXT NOT NULL, value TEXT,
+                                      PRIMARY KEY (chat_id, key));
+    CREATE TABLE IF NOT EXISTS reminders (              -- ⏰ напоминание за 2 часа до матча
+        id INTEGER PRIMARY KEY,
+        chat_id INTEGER NOT NULL,
+        league TEXT NOT NULL, home TEXT NOT NULL, away TEXT NOT NULL,
+        kickoff TEXT NOT NULL,                          -- 'YYYY-MM-DD HH:MM' по Киеву
+        status TEXT NOT NULL DEFAULT 'active',          -- active / sent / expired
+        UNIQUE (chat_id, league, home, away)
+    );
     CREATE TABLE IF NOT EXISTS watches (                -- 👀 слежка за коэффициентом пользователя
         id INTEGER PRIMARY KEY,
         chat_id INTEGER NOT NULL,
@@ -70,6 +80,8 @@ def _db() -> sqlite3.Connection:
         c.execute("ALTER TABLE signals ADD COLUMN source TEXT DEFAULT 'model'")
     if "book" not in cols:
         c.execute("ALTER TABLE signals ADD COLUMN book TEXT")
+    if "real_stake" not in cols:  # 💵 реальная ставка пользователя в гривнах (NULL — только учебная запись)
+        c.execute("ALTER TABLE signals ADD COLUMN real_stake REAL")
     return c
 
 
@@ -129,6 +141,60 @@ def with_uah(text: str, chat_id: int | None) -> str:
     if not bank:
         return text
     return _STAKE_RE.sub(lambda m: f"{m.group(0)} ≈ <b>{max(1, round(bank * float(m.group(1)) / 100))} грн</b>", text)
+
+
+# ---------- настройки чата ----------
+
+def set_pref(chat_id: int, key: str, value: str | None) -> None:
+    with closing(_db()) as c, c:
+        if value is None:
+            c.execute("DELETE FROM prefs WHERE chat_id=? AND key=?", (chat_id, key))
+        else:
+            c.execute("INSERT OR REPLACE INTO prefs VALUES (?, ?, ?)", (chat_id, key, value))
+
+
+def get_pref(chat_id: int, key: str) -> str | None:
+    with closing(_db()) as c:
+        r = c.execute("SELECT value FROM prefs WHERE chat_id=? AND key=?", (chat_id, key)).fetchone()
+    return r[0] if r else None
+
+
+def chats_with(key: str) -> list[tuple[int, str]]:
+    with closing(_db()) as c:
+        return [(r[0], r[1]) for r in c.execute("SELECT chat_id, value FROM prefs WHERE key=?", (key,))]
+
+
+# ---------- 💵 реальные ставки ----------
+
+def get_signal(signal_id: int) -> dict | None:
+    with closing(_db()) as c:
+        r = c.execute("SELECT * FROM signals WHERE id=?", (signal_id,)).fetchone()
+    return dict(r) if r else None
+
+
+def set_real_stake(signal_id: int, amount: float | None) -> dict | None:
+    with closing(_db()) as c, c:
+        c.execute("UPDATE signals SET real_stake=? WHERE id=?", (amount, signal_id))
+        r = c.execute("SELECT * FROM signals WHERE id=?", (signal_id,)).fetchone()
+    return dict(r) if r else None
+
+
+def _real_lines(closed, pending) -> list[str]:
+    real = [r for r in closed if r["real_stake"]]
+    wait = [r for r in pending if r["real_stake"]]
+    if not real and not wait:
+        return []
+    lines = ["", "<b>💵 Ваши реальные ставки</b>"]
+    if real:
+        staked = sum(r["real_stake"] for r in real)
+        won = sum(r["status"] == "won" for r in real)
+        profit = sum(r["real_stake"] * (r["odds"] - 1) if r["status"] == "won" else -r["real_stake"] for r in real)
+        sign = "🟢" if profit > 0 else "🔴" if profit < 0 else "⚪"
+        lines.append(f"Сыграно {len(real)}, выиграно {won}. Поставлено {staked:.0f} грн, "
+                     f"итог {sign} <b>{profit:+.0f} грн</b> ({profit / staked * 100:+.1f}%)")
+    if wait:
+        lines.append(f"Ждут результата: {len(wait)} на {sum(r['real_stake'] for r in wait):.0f} грн")
+    return lines
 
 
 # ---------- запись сигналов ----------
@@ -362,6 +428,7 @@ def report(days: int = 7) -> str:
             lines.append(f"  • ✍️ ваши коэффициенты: {_summary(mine)}")
         lines.append("  • 🤖 сигналы модели: "
                      f"{_summary([r for r in closed if r['source'] not in ('pinnacle', 'my')])}")
+    lines += _real_lines(closed, pending)
     lines += _clv_lines(closed)
     if week:
         lines += ["", "<b>Результаты за неделю:</b>"]
@@ -370,14 +437,17 @@ def report(days: int = 7) -> str:
             lines.append(f"{mark}{MARK.get(r['source'], '')} {r['kickoff'][8:10]}.{r['kickoff'][5:7]} {escape(r['home'])} — "
                          f"{escape(r['away'])} {r['score']}: {r['pick']} @ {r['odds']:.2f}"
                          + (f" → {r['close_odds']:.2f}" if _valid(r["close_odds"]) else "")
-                         + f" ({r['profit']:+.2f})")
+                         + f" ({r['profit']:+.2f})"
+                         + (f" 💵 {r['real_stake'] * (r['odds'] - 1) if r['status'] == 'won' else -r['real_stake']:+.0f} грн"
+                            if r["real_stake"] else ""))
     if pending:
         lines += ["", f"<b>Ждут результата ({len(pending)}):</b>"]
         for r in pending[:15]:
             lines.append(f"⏳{MARK.get(r['source'], '')} {r['kickoff'][8:10]}.{r['kickoff'][5:7]} {escape(r['home'])} — "
                          f"{escape(r['away'])}: {r['pick']} @ {r['odds']:.2f}"
                          + (f" → сейчас {r['last_odds']:.2f}"
-                            if _valid(r["last_odds"]) and abs(r["last_odds"] - r["odds"]) > 0.005 else ""))
+                            if _valid(r["last_odds"]) and abs(r["last_odds"] - r["odds"]) > 0.005 else "")
+                         + (f" 💵 {r['real_stake']:.0f} грн" if r["real_stake"] else ""))
     lines += ["", "<i>По прибыли надёжный вывод — после 100–200 сигналов; по закрытию линии — после ~30. "
               "Стрелка «2.10 → 1.95» значит: коэффициент к матчу упал, бот взял цену лучше рынка.</i>"]
     return "\n".join(lines)
