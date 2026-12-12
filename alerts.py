@@ -30,6 +30,19 @@ NAMES = {"h": "П1", "d": "Х", "a": "П2", "over": "ТБ 2.5", "under": "ТМ 2
 WD = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"]
 
 
+def _now() -> pd.Timestamp:
+    """Сейчас по Киеву (время сервера может быть в другом поясе)."""
+    return pd.Timestamp.now(tz=config.TIMEZONE).tz_localize(None)
+
+
+def _kickoff(date: str, time_: str | None) -> pd.Timestamp:
+    try:
+        hh, mm = (int(x) for x in str(time_).split(":")[:2])
+    except (TypeError, ValueError):
+        hh, mm = 12, 0
+    return pd.Timestamp(date) + pd.Timedelta(hours=hh, minutes=mm)
+
+
 def _db():
     import journal
     c = journal._db()
@@ -56,7 +69,7 @@ def record(league: str, df: pd.DataFrame) -> None:
     """Запомнить линию Pinnacle (только если она изменилась с прошлого раза)."""
     if df is None or df.empty:
         return
-    now = datetime.now().isoformat(timespec="seconds")
+    now = _now().isoformat(timespec="seconds")
     try:
         with closing(_db()) as c, c:
             for r in df.to_dict("records"):
@@ -79,15 +92,22 @@ def record(league: str, df: pd.DataFrame) -> None:
 
 def moves() -> str | None:
     """Сообщение о резких движениях линии (каждое движение — один раз)."""
-    since = (datetime.now() - pd.Timedelta(hours=MOVE_WINDOW_H)).isoformat(timespec="seconds")
-    today = datetime.now().strftime("%Y-%m-%d")
+    now = _now()
+    since = (now - pd.Timedelta(hours=MOVE_WINDOW_H)).isoformat(timespec="seconds")
+    today = now.strftime("%Y-%m-%d")
     out = []
     with closing(_db()) as c, c:
         groups = c.execute("SELECT league, home, away, k, date, time FROM snaps WHERE date >= ? AND ts >= ? "
                            "GROUP BY league, home, away, k HAVING COUNT(*) >= 2", (today, since)).fetchall()
         for g in groups:
+            ko = _kickoff(g["date"], g["time"])
+            if ko <= now:
+                continue  # матч уже начался — движение больше не важно (и это могли быть лайв-коэффициенты)
             rows = c.execute("SELECT p, ts FROM snaps WHERE league=? AND home=? AND away=? AND k=? AND ts >= ? "
-                             "ORDER BY ts", (g["league"], g["home"], g["away"], g["k"], since)).fetchall()
+                             "AND ts < ? ORDER BY ts", (g["league"], g["home"], g["away"], g["k"], since,
+                                                       ko.isoformat(timespec="seconds"))).fetchall()
+            if len(rows) < 2:
+                continue
             first, last = rows[0]["p"], rows[-1]["p"]
             old, new = 1 / first, 1 / last
             drop = new / old - 1

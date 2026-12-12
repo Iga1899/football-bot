@@ -142,6 +142,8 @@ def lines(league: str, priority: bool = False, ttl: float | None = None) -> pd.D
                 po = over25_from_line(*st)
                 fair.update(over=po, under=1 - po)
         ts = pd.Timestamp(e["commence_time"]).tz_convert(config.TIMEZONE)
+        if ts <= pd.Timestamp.now(tz=config.TIMEZONE):
+            continue  # матч уже идёт: это лайв-коэффициенты, с линией до матча их сравнивать нельзя
         home = crossleague.map_team(e["home_team"], pool) or e["home_team"]
         away = crossleague.map_team(e["away_team"], pool) or e["away_team"]
         row = {"date": ts.tz_localize(None).normalize(), "time": ts.strftime("%H:%M"), "home": home, "away": away,
