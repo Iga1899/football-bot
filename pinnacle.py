@@ -103,13 +103,13 @@ def _team_pool(league: str) -> list[str]:
     return service._current_teams(model, df)
 
 
-def lines(league: str, priority: bool = False) -> pd.DataFrame:
+def lines(league: str, priority: bool = False, ttl: float | None = None) -> pd.DataFrame:
     """Матчи лиги: честная линия Pinnacle, лучшие коэффициенты остальных букмекеров и перевес."""
     import crossleague
     sport = sport_of(league)
     if not sport or not oddsapi.enabled():
         return pd.DataFrame()
-    ttl = 3 if oddsapi.paid_plan() else 6
+    ttl = ttl or (3 if oddsapi.paid_plan() else 6)
     events = oddsapi.raw_odds(sport, ttl_hours=ttl, priority=priority)
     try:
         pool = _team_pool(league)
@@ -155,10 +155,10 @@ def lines(league: str, priority: bool = False) -> pd.DataFrame:
     return df[df["date"] >= today].sort_values(["date", "time"]).reset_index(drop=True)
 
 
-def find(league: str, home: str, away: str) -> dict | None:
-    """Линия Pinnacle на конкретный матч (или None)."""
+def find(league: str, home: str, away: str, ttl: float | None = None) -> dict | None:
+    """Линия Pinnacle на конкретный матч (или None). ttl — насколько свежая нужна линия, часов."""
     try:
-        df = lines(league)
+        df = lines(league, ttl=ttl)
     except oddsapi.OddsError as exc:
         log.info("Pinnacle %s: %s", league, exc)
         return None

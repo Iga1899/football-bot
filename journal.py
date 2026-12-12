@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import sqlite3
 from contextlib import closing
 from datetime import datetime, timedelta
@@ -48,6 +49,18 @@ def _db() -> sqlite3.Connection:
         UNIQUE (league, kickoff, home, away, pick)
     );
     CREATE TABLE IF NOT EXISTS chats (chat_id INTEGER PRIMARY KEY, created TEXT);
+    CREATE TABLE IF NOT EXISTS bank (chat_id INTEGER PRIMARY KEY, amount REAL NOT NULL);
+    CREATE TABLE IF NOT EXISTS watches (                -- 👀 слежка за коэффициентом пользователя
+        id INTEGER PRIMARY KEY,
+        chat_id INTEGER NOT NULL,
+        league TEXT NOT NULL, home TEXT NOT NULL, away TEXT NOT NULL,
+        adj TEXT NOT NULL DEFAULT '0/0',
+        pick TEXT NOT NULL, odds REAL NOT NULL, book TEXT,
+        kickoff TEXT NOT NULL,                          -- 'YYYY-MM-DD HH:MM' по Киеву
+        created TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'active',          -- active / done / expired
+        UNIQUE (chat_id, league, home, away, pick)
+    );
     """)
     cols = {r[1] for r in c.execute("PRAGMA table_info(signals)")}
     for col in ("last_odds", "close_odds"):  # добавлены позже — дописываем в старую базу
@@ -84,6 +97,38 @@ def add_chat(chat_id: int) -> None:
 def chats() -> list[int]:
     with closing(_db()) as c:
         return [r[0] for r in c.execute("SELECT chat_id FROM chats")]
+
+
+# ---------- банк (для ставки в гривнах) ----------
+
+def set_bank(chat_id: int, amount: float) -> None:
+    with closing(_db()) as c, c:
+        if amount > 0:
+            c.execute("INSERT OR REPLACE INTO bank VALUES (?, ?)", (chat_id, amount))
+        else:
+            c.execute("DELETE FROM bank WHERE chat_id=?", (chat_id,))
+
+
+def get_bank(chat_id: int | None) -> float | None:
+    if chat_id is None:
+        return None
+    try:
+        with closing(_db()) as c:
+            r = c.execute("SELECT amount FROM bank WHERE chat_id=?", (chat_id,)).fetchone()
+    except sqlite3.Error:
+        return None
+    return r[0] if r else None
+
+
+_STAKE_RE = re.compile(r"ставка ~(\d+(?:\.\d+)?)% банка(?! ≈)")
+
+
+def with_uah(text: str, chat_id: int | None) -> str:
+    """«ставка ~1.8% банка» -> «ставка ~1.8% банка ≈ 36 грн», если пользователь указал банк (/bank)."""
+    bank = get_bank(chat_id) if "% банка" in text else None
+    if not bank:
+        return text
+    return _STAKE_RE.sub(lambda m: f"{m.group(0)} ≈ <b>{max(1, round(bank * float(m.group(1)) / 100))} грн</b>", text)
 
 
 # ---------- запись сигналов ----------

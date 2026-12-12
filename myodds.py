@@ -16,6 +16,8 @@ from contextlib import closing
 from datetime import datetime
 from html import escape
 
+import pandas as pd
+
 import config
 import data
 import service
@@ -75,15 +77,28 @@ def _fixture(league: str, home: str, away: str):
     return row.iloc[0] if not row.empty else None
 
 
-def _fair(league: str, home: str, away: str, adj: tuple[int, int]):
-    """{исход: (вероятность, откуда)}, дата матча или None."""
+WATCH_GAP = 0.10  # следим, если до value не хватает не больше 10%
+
+
+def _kick_ts(date, time_: str | None, shift_h: int = 0):
+    """Дата + время начала (по Киеву). Нет времени — считаем полдень, чтобы не следить за начавшимся матчем."""
+    try:
+        hh, mm = (int(x) for x in str(time_).split(":")[:2])
+    except (TypeError, ValueError):
+        return date.normalize() + pd.Timedelta(hours=12)
+    return date.normalize() + pd.Timedelta(hours=hh + shift_h, minutes=mm)
+
+
+def _fair(league: str, home: str, away: str, adj: tuple[int, int], ttl: float | None = None):
+    """{исход: (вероятность, откуда)}, начало матча (по Киеву) или None."""
     import pinnacle
     model, _ = service.get(league)
     if any(adj):
         model = service.adjust(model, home, away, adj)
     p = model.predict(home, away)
     fx = _fixture(league, home, away)
-    kickoff = fx["date"] if fx is not None else None
+    # football-data даёт время по Великобритании — для Киева +2 часа
+    kickoff = _kick_ts(fx["date"], fx.get("time"), 2) if fx is not None else None
     w = tuning.weight(league)
     out: dict[str, tuple[float, str]] = {}
     for _, outcomes in value.MARKETS:
@@ -99,14 +114,13 @@ def _fair(league: str, home: str, away: str, adj: tuple[int, int]):
             src = f"рынок без маржи + модель ({w * 100:.0f}%)"
         for (pick, _, _), q in zip(outcomes, pb):
             out[pick] = (q, src)
-    pin = None if any(adj) else pinnacle.find(league, home, away)
+    pin = None if any(adj) else pinnacle.find(league, home, away, ttl=ttl)
     if pin:
         for pick, (_, _, _, k) in PICKS.items():
             q = pin.get(f"p_{k}")
             if q and q == q:
                 out[pick] = (float(q), f"линия {pin['sharp']} без маржи")
-        if kickoff is None:
-            kickoff = pin["date"]
+        kickoff = _kick_ts(pin["date"], pin.get("time"))  # время Pinnacle точнее (уже по Киеву)
     return out, kickoff
 
 
@@ -127,7 +141,92 @@ def _record(league, kickoff, home, away, pick, odds, p, edge, book) -> str:
     return "записал в дневник 📒" if cur.rowcount else "этот исход на матч уже есть в дневнике"
 
 
-def check(league: str, home: str, away: str, adj: tuple[int, int], text: str) -> str:
+def _now():
+    return pd.Timestamp.now(tz=config.TIMEZONE).tz_localize(None)
+
+
+def _add_watch(chat_id, league, home, away, adj, pick, odds, book, kickoff) -> None:
+    import journal
+    with closing(journal._db()) as c, c:
+        c.execute("INSERT OR REPLACE INTO watches (chat_id, league, home, away, adj, pick, odds, book, kickoff, "
+                  "created, status) VALUES (?,?,?,?,?,?,?,?,?,?, 'active')",
+                  (chat_id, league, home, away, f"{adj[0]}/{adj[1]}", pick, odds, book or None,
+                   kickoff.strftime("%Y-%m-%d %H:%M"), datetime.now().isoformat(timespec="seconds")))
+
+
+def _drop_watch(chat_id, league, home, away, pick) -> None:
+    import journal
+    with closing(journal._db()) as c, c:
+        c.execute("DELETE FROM watches WHERE chat_id=? AND league=? AND home=? AND away=? AND pick=? "
+                  "AND status='active'", (chat_id, league, home, away, pick))
+
+
+def watch_list(chat_id: int) -> str:
+    import journal
+    with closing(journal._db()) as c:
+        rows = c.execute("SELECT * FROM watches WHERE chat_id=? AND status='active' AND kickoff > ? "
+                         "ORDER BY kickoff", (chat_id, _now().strftime("%Y-%m-%d %H:%M"))).fetchall()
+    if not rows:
+        return ("👀 Сейчас ни за чем не слежу.\n\nКак включить: откройте прогноз матча, нажмите «✍️ Мой коэффициент» "
+                "и напишите коэффициенты. Если до value не хватает немного, бот сам начнёт следить.")
+    lines = [f"👀 <b>Слежу за коэффициентами ({len(rows)})</b>", ""]
+    for r in rows:
+        lines.append(f"• {r['kickoff'][8:10]}.{r['kickoff'][5:7]} {r['kickoff'][11:]} {escape(r['home'])} — "
+                     f"{escape(r['away'])}: {r['pick']} @ {r['odds']:.2f}" + (f" ({escape(r['book'])})" if r["book"] else ""))
+    lines += ["", "<i>Как только ваш коэффициент станет value — сразу напишу. После начала матча слежка "
+              "прекращается сама.</i>"]
+    return "\n".join(lines)
+
+
+def watch_clear(chat_id: int) -> int:
+    import journal
+    with closing(journal._db()) as c, c:
+        return c.execute("DELETE FROM watches WHERE chat_id=? AND status='active'", (chat_id,)).rowcount
+
+
+def check_watches() -> list[tuple[int, str]]:
+    """Проверить все слежки. Возвращает [(chat_id, текст уведомления)]."""
+    import journal
+    now = _now()
+    with closing(journal._db()) as c, c:
+        c.execute("UPDATE watches SET status='expired' WHERE status='active' AND kickoff <= ?",
+                  (now.strftime("%Y-%m-%d %H:%M"),))
+        rows = c.execute("SELECT * FROM watches WHERE status='active' ORDER BY kickoff").fetchall()
+    groups: dict[tuple, list] = {}
+    for r in rows:
+        groups.setdefault((r["league"], r["home"], r["away"], r["adj"]), []).append(r)
+    found: dict[int, list[str]] = {}
+    for (league, home, away, adj_s), ws in groups.items():
+        try:
+            adj = tuple(int(x) for x in adj_s.split("/"))
+            soon = pd.Timestamp(ws[0]["kickoff"]) - now < pd.Timedelta(hours=6)
+            fair, kickoff = _fair(league, home, away, adj, ttl=2 if soon else None)  # ближе к матчу — свежее
+        except Exception as exc:  # noqa: BLE001 — одна лига не должна ломать остальные
+            log.warning("Слежка %s — %s: %s", home, away, exc)
+            continue
+        for w in ws:
+            if w["pick"] not in fair:
+                continue
+            p, src = fair[w["pick"]]
+            edge_min = config.PIN_EDGE if src.startswith("линия ") else config.VALUE_EDGE
+            ev = p * w["odds"] - 1
+            if not edge_min <= ev <= config.MAX_EDGE:
+                continue
+            with closing(journal._db()) as c, c:
+                c.execute("UPDATE watches SET status='done' WHERE id=?", (w["id"],))
+            note = _record(league, kickoff, home, away, w["pick"], w["odds"], p, ev, w["book"])
+            book = escape(w["book"]) if w["book"] else "вашего букмекера"
+            found.setdefault(w["chat_id"], []).append(
+                f"✅ <b>{escape(home)} — {escape(away)}</b> ({w['kickoff'][8:10]}.{w['kickoff'][5:7]} "
+                f"{w['kickoff'][11:]})\n{w['pick']} @ {w['odds']:.2f} — <b>теперь value!</b> Честный {1 / p:.2f}, "
+                f"перевес +{ev * 100:.1f}%, ставка ~{value.stake(p, w['odds']) * 100:.1f}% банка.\n"
+                f"Проверьте, что у {book} всё ещё {w['odds']:.2f} или больше. <i>{note}</i>")
+    return [(chat, "👀 <b>Слежка за коэффициентом</b>\n\n" + "\n\n".join(msgs)
+             + "\n\n<i>Коэффициенты меняются быстро — смотрите в конторе перед ставкой.</i>")
+            for chat, msgs in found.items()]
+
+
+def check(league: str, home: str, away: str, adj: tuple[int, int], text: str, chat_id: int | None = None) -> str:
     picks, book = parse(text)
     if not picks:
         raise service.UserError("Не понял коэффициент. Напишите, например: <b>П1 2.55</b> или <b>ТБ 1.90</b>")
@@ -135,6 +234,8 @@ def check(league: str, home: str, away: str, adj: tuple[int, int], text: str) ->
     where = f" у {escape(book)}" if book else ""
     lines = [f"✍️ <b>{escape(home)} — {escape(away)}</b>: ваши коэффициенты{where}", ""]
     srcs = []
+    watched = []
+    future = kickoff is not None and kickoff > _now()
     for pick, odds in picks:
         if pick not in fair:
             lines.append(f"❔ {pick} @ {odds:.2f} — нет данных для сравнения")
@@ -149,6 +250,8 @@ def check(league: str, home: str, away: str, adj: tuple[int, int], text: str) ->
             lines.append(f"⚠️ {pick} @ {odds:.2f} — честный {honest:.2f}, перевес +{ev * 100:.0f}% — "
                          "слишком много, проверьте матч, исход и коэффициент")
         elif ev >= edge_min:
+            if chat_id is not None:
+                _drop_watch(chat_id, league, home, away, pick)
             note = _record(league, kickoff, home, away, pick, odds, p, ev, book)
             risk = " (высокий коэф. — большой разброс)" if odds > config.MAX_ODDS else ""
             lines.append(f"✅ {pick} @ {odds:.2f} — <b>value!</b> Честный {honest:.2f}, перевес +{ev * 100:.1f}%, "
@@ -156,8 +259,14 @@ def check(league: str, home: str, away: str, adj: tuple[int, int], text: str) ->
         else:
             lines.append(f"❌ {pick} @ {odds:.2f} — не value: честный {honest:.2f}, "
                          f"value начинается от {need:.2f} ({ev * 100:+.1f}%)")
+            if chat_id is not None and future and ev >= -WATCH_GAP and odds <= config.MAX_ODDS:
+                _add_watch(chat_id, league, home, away, adj, pick, odds, book, kickoff)
+                watched.append(f"{pick} {odds:.2f}")
     if any(adj):
         lines.append("\n<i>С учётом вашей поправки 🔻 (линию Pinnacle при поправке не используем).</i>")
     lines.append("<i>Честный коэффициент: " + "; ".join(srcs) + ".</i>" if srcs else "")
+    if watched:
+        lines.append(f"\n👀 <b>Слежу:</b> {', '.join(watched)}. Если до начала матча это станет value — "
+                     "сразу напишу. Список и отмена — /watch")
     lines.append("<i>Можно прислать ещё коэффициенты на этот матч или нажать кнопку меню.</i>")
     return "\n".join(x for x in lines if x)

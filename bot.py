@@ -150,6 +150,8 @@ HELP = """<b>Футбольный бот-аналитик</b> ⚽
 Лигу бот определит сам.
 🎯 Под списком матчей — сравнение с Pinnacle: «честный» коэффициент и букмекеры, которые дают больше (/pinnacle).
 ✍️ Под прогнозом — «Мой коэффициент»: напишите коэффициент вашего букмекера (Favbet, Parimatch…), например <b>П1 2.55</b>, и бот скажет, value это или нет.
+👀 Если до value не хватает немного, бот следит за вашим коэффициентом и напишет, когда он станет выгодным (/watch).
+💰 /bank 2000 — укажите банк в гривнах, и бот будет писать ставку в грн.
 Под прогнозом есть кнопки 🔻 — ослабить хозяев или гостей на 10% за нажатие, если у команды травмы или нет основных игроков (составы смотрите на любом сайте).
 
 <i>Прогнозы — это вероятности, а не гарантия. Букмекер всегда в плюсе на дистанции,
@@ -203,6 +205,8 @@ async def send(update: Update, text: str, markup=None) -> None:
             c = "<pre>" + c
         fixed.append(c)
     chat = update.effective_chat
+    bank_chat = chat.id if chat else None
+    fixed = [await asyncio.to_thread(journal.with_uah, c, bank_chat) for c in fixed]
     for i, c in enumerate(fixed):
         await chat.send_message(c, parse_mode=ParseMode.HTML, disable_web_page_preview=True,
                                 reply_markup=markup if i == len(fixed) - 1 else None)
@@ -268,6 +272,38 @@ async def do_backtest(update, league):
 
 async def do_tuning(update):
     await run_job(update, tuning.summary)
+
+
+BANK_HELP = ("💰 <b>Банк</b> — деньги, которые вы отложили только на ставки и готовы потерять.\n"
+             "Укажите сумму в гривнах, и бот будет писать ставку не только в %, но и в грн.\n\n"
+             "Например: <b>/bank 2000</b> или просто <b>банк 2000</b>\n"
+             "Выключить: <b>/bank 0</b>")
+
+
+async def do_bank(update, arg: str = ""):
+    chat_id = update.effective_chat.id
+    digits = re.sub(r"[^\d]", "", arg.split(".")[0].split(",")[0])
+    if not digits:
+        cur = await asyncio.to_thread(journal.get_bank, chat_id)
+        now = f"Сейчас банк: <b>{cur:,.0f} грн</b>".replace(",", " ") if cur else "Банк пока не указан."
+        await send(update, f"{now}\n\n{BANK_HELP}")
+        return
+    amount = float(digits)
+    await asyncio.to_thread(journal.set_bank, chat_id, amount)
+    if amount <= 0:
+        await send(update, "💰 Банк выключен: ставка снова будет только в % банка.")
+        return
+    ex = max(1, round(amount * 0.02))
+    await send(update, f"💰 Банк: <b>{amount:,.0f} грн</b> ✅\n".replace(",", " ") +
+               f"Теперь рядом со ставкой будет сумма в гривнах. Например, ставка 2% банка — это <b>{ex} грн</b>.\n"
+               "<i>Больше этой суммы на одну ставку не ставьте, даже если очень хочется.</i>")
+
+
+async def do_watch(update):
+    rows = await asyncio.to_thread(myodds.watch_list, update.effective_chat.id)
+    markup = None if rows.startswith("👀 Сейчас ни") else InlineKeyboardMarkup(
+        [[InlineKeyboardButton("🚫 Отменить всю слежку", callback_data="uw")]])
+    await send(update, rows, markup)
 
 
 async def predict_from_text(update, league: str, text: str) -> bool:
@@ -354,6 +390,16 @@ async def cmd_backtest(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 @restricted
+async def cmd_bank(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await do_bank(update, " ".join(context.args))
+
+
+@restricted
+async def cmd_watch(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await do_watch(update)
+
+
+@restricted
 async def cmd_journal(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await run_job(update, journal.report)
 
@@ -383,9 +429,25 @@ async def job_pin_scan(context: ContextTypes.DEFAULT_TYPE):
 async def broadcast(context: ContextTypes.DEFAULT_TYPE, text: str) -> None:
     for chat_id in await asyncio.to_thread(journal.chats):
         try:
-            await context.bot.send_message(chat_id, text, parse_mode=ParseMode.HTML)
+            await context.bot.send_message(chat_id, await asyncio.to_thread(journal.with_uah, text, chat_id),
+                                           parse_mode=ParseMode.HTML)
         except Exception as exc:  # noqa: BLE001 — пользователь мог заблокировать бота
             log.warning("Не отправил сообщение в %s: %s", chat_id, exc)
+
+
+async def job_watch(context: ContextTypes.DEFAULT_TYPE):
+    """👀 Раз в час: не стал ли value коэффициент, который пользователь вводил через «✍️ Мой коэффициент»."""
+    try:
+        found = await asyncio.to_thread(myodds.check_watches)
+    except Exception:  # noqa: BLE001
+        log.exception("Ошибка слежки за коэффициентами")
+        return
+    for chat_id, text in found:
+        try:
+            await context.bot.send_message(chat_id, await asyncio.to_thread(journal.with_uah, text, chat_id),
+                                           parse_mode=ParseMode.HTML)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Не отправил слежку в %s: %s", chat_id, exc)
 
 
 async def job_tune(context: ContextTypes.DEFAULT_TYPE):
@@ -418,7 +480,9 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     league = current_league(context)
     if text.startswith("/"):  # команда, которую Telegram не распознал как команду
         cmd = text[1:].split()[0].split("@")[0].lower() if len(text) > 1 else ""
-        slash = {"tuning": lambda: do_tuning(update), "pinnacle": lambda: run_job(update, pinnacle.text_league, league), "journal": lambda: run_job(update, journal.report),
+        arg = text.split(maxsplit=1)[1] if len(text.split(maxsplit=1)) > 1 else ""
+        slash = {"bank": lambda: do_bank(update, arg), "watch": lambda: do_watch(update),
+                 "tuning": lambda: do_tuning(update), "pinnacle": lambda: run_job(update, pinnacle.text_league, league), "journal": lambda: run_job(update, journal.report),
                  "matches": lambda: do_matches(update, league, False), "value": lambda: do_matches(update, league, True),
                  "rating": lambda: do_rating(update, league), "backtest": lambda: do_backtest(update, league),
                  "start": lambda: do_help(update, context), "help": lambda: do_help(update, context),
@@ -441,10 +505,15 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.chat_data.pop("my", None)
         await menu[text]()
         return
+    m = re.match(r"(?i)^(?:банк|bank)\s*(\d[\d\s.,]*)?\s*(?:грн|uah)?$", text)
+    if m:
+        await do_bank(update, m.group(1) or "")
+        return
     my = context.chat_data.get("my")
     if my and time.time() - my["ts"] < MY_TTL:
         if myodds.parse(text)[0]:
-            await run_job(update, myodds.check, my["league"], my["home"], my["away"], my["adj"], text)
+            await run_job(update, myodds.check, my["league"], my["home"], my["away"], my["adj"], text,
+                          update.effective_chat.id)
             return
         context.chat_data.pop("my", None)  # написали что-то другое — дальше как обычно
     elif myodds.parse(text)[0] and not SPLIT_RE.search(text):
@@ -476,6 +545,9 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await do_matches(update, key, False)
     elif kind == "pn" and len(parts) == 2:
         await run_job(update, pinnacle.text_league, parts[1])
+    elif kind == "uw":
+        n = await asyncio.to_thread(myodds.watch_clear, update.effective_chat.id)
+        await send(update, f"🚫 Слежка отменена ({n}).")
     elif kind == "tu":
         await do_tuning(update)
     elif kind == "lgmenu":
@@ -510,6 +582,8 @@ async def post_init(app: Application) -> None:
         BotCommand("rating", "Рейтинг силы команд"),
         BotCommand("league", "Выбрать лигу"),
         BotCommand("journal", "Дневник сигналов"),
+        BotCommand("bank", "Банк в гривнах — ставка в грн"),
+        BotCommand("watch", "Слежка за моими коэффициентами"),
         BotCommand("tuning", "Настройки модели по всем лигам"),
         BotCommand("pinnacle", "Сравнить линию текущей лиги с Pinnacle"),
         BotCommand("backtest", "Проверка модели на истории"),
@@ -532,6 +606,8 @@ def main() -> None:
     app.add_handler(CommandHandler("teams", cmd_teams))
     app.add_handler(CommandHandler("backtest", cmd_backtest))
     app.add_handler(CommandHandler("journal", cmd_journal))
+    app.add_handler(CommandHandler("bank", cmd_bank))
+    app.add_handler(CommandHandler("watch", cmd_watch))
     app.add_handler(CommandHandler("tuning", restricted(lambda u, c: do_tuning(u))))
     app.add_handler(CommandHandler("pinnacle", restricted(
         lambda u, c: run_job(u, pinnacle.text_league, current_league(c)))))
@@ -540,6 +616,7 @@ def main() -> None:
     jq = app.job_queue
     jq.run_repeating(job_scan, interval=3 * 3600, first=90, name="scan")
     jq.run_repeating(job_settle, interval=6 * 3600, first=300, name="settle")
+    jq.run_repeating(job_watch, interval=3600, first=240, name="watch")
     # value против Pinnacle: каждые 3 часа (работает только на платном тарифе The Odds API)
     jq.run_repeating(job_pin_scan, interval=3 * 3600, first=420, name="pin-scan")
     # настройка лиг: через 10 мин после запуска (только устаревшие) и каждую ночь в 05:00
