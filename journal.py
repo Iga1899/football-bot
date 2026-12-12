@@ -82,6 +82,23 @@ def _db() -> sqlite3.Connection:
         c.execute("ALTER TABLE signals ADD COLUMN book TEXT")
     if "real_stake" not in cols:  # 💵 реальная ставка пользователя в гривнах (NULL — только учебная запись)
         c.execute("ALTER TABLE signals ADD COLUMN real_stake REAL")
+    if "chat_id" not in cols:  # чей это ✍️-сигнал и условная ставка из его банка
+        c.execute("ALTER TABLE signals ADD COLUMN chat_id INTEGER")
+        c.execute("ALTER TABLE signals ADD COLUMN v_stake REAL")
+    bcols = {r[1] for r in c.execute("PRAGMA table_info(bank)")}
+    if "start" not in bcols:  # amount — текущий условный банк, start — с чего начинали
+        c.execute("ALTER TABLE bank ADD COLUMN start REAL")
+        c.execute("ALTER TABLE bank ADD COLUMN started TEXT")
+        c.execute("UPDATE bank SET start=amount, started='2000-01-01'")
+        # несыгранные ✍️-ставки, записанные до появления условного банка, — в банк единственного пользователя
+        banks = c.execute("SELECT chat_id, amount FROM bank").fetchall()
+        if len(banks) == 1:
+            chat, amount = banks[0][0], banks[0][1]
+            for r in c.execute("SELECT id, p, odds FROM signals WHERE source='my' AND status='pending' "
+                               "AND chat_id IS NULL").fetchall():
+                st = max(1, round(amount * round(value.stake(r[1], r[2]) * 100, 1) / 100)) if r[1] else None
+                c.execute("UPDATE signals SET chat_id=?, v_stake=? WHERE id=?", (chat, st, r[0]))
+        c.commit()
     return c
 
 
@@ -114,11 +131,46 @@ def chats() -> list[int]:
 # ---------- банк (для ставки в гривнах) ----------
 
 def set_bank(chat_id: int, amount: float) -> None:
+    """Начать условный банк заново с суммы amount (0 — выключить)."""
     with closing(_db()) as c, c:
         if amount > 0:
-            c.execute("INSERT OR REPLACE INTO bank VALUES (?, ?)", (chat_id, amount))
+            c.execute("INSERT OR REPLACE INTO bank (chat_id, amount, start, started) VALUES (?, ?, ?, ?)",
+                      (chat_id, amount, amount, datetime.now().isoformat(timespec="seconds")))
         else:
             c.execute("DELETE FROM bank WHERE chat_id=?", (chat_id,))
+
+
+def bank_info(chat_id: int) -> dict | None:
+    """Условный банк: amount — сейчас, start — было, in_play — стоит на несыгранных ✍️-ставках, n — сыграно."""
+    with closing(_db()) as c:
+        b = c.execute("SELECT * FROM bank WHERE chat_id=?", (chat_id,)).fetchone()
+        if not b:
+            return None
+        started = b["started"] or ""
+        in_play = c.execute("SELECT COALESCE(SUM(COALESCE(real_stake, v_stake)), 0) FROM signals "
+                            "WHERE chat_id=? AND status='pending' AND created >= ?", (chat_id, started)).fetchone()[0]
+        n, won = c.execute("SELECT COUNT(*), COALESCE(SUM(status='won'), 0) FROM signals WHERE chat_id=? "
+                           "AND status IN ('won','lost') AND COALESCE(real_stake, v_stake) > 0 AND created >= ?",
+                           (chat_id, started)).fetchone()
+    return {"amount": b["amount"], "start": b["start"] or b["amount"], "started": started,
+            "in_play": in_play, "n": n, "won": won}
+
+
+def bank_text(chat_id: int) -> str:
+    b = bank_info(chat_id)
+    if not b:
+        return ""
+    diff = b["amount"] - b["start"]
+    sign = "🟢" if diff > 0 else "🔴" if diff < 0 else "⚪"
+    lines = [f"💰 <b>Условный банк: {b['amount']:,.0f} грн</b>".replace(",", " "),
+             f"Начинали с {b['start']:,.0f} грн" + (f" ({b['started'][8:10]}.{b['started'][5:7]})"
+                                                      if b["started"] > "2001" else "") + f": {sign} {diff:+,.0f} грн "
+             f"({diff / b['start'] * 100:+.1f}%)".replace(",", " ")]
+    if b["n"]:
+        lines.append(f"Сыграно ставок: {b['n']}, выиграно {b['won']}")
+    if b["in_play"]:
+        lines.append(f"Сейчас в игре: {b['in_play']:.0f} грн (ещё не сыгравшие ставки)")
+    return "\n".join(lines)
 
 
 def get_bank(chat_id: int | None) -> float | None:
@@ -387,7 +439,16 @@ def settle() -> list[dict]:
                     close = s["last_odds"]
                 c.execute("UPDATE signals SET status=?, score=?, profit=?, close_odds=? WHERE id=?",
                           ("won" if won else "lost", f"{hg}:{ag}", s["odds"] - 1 if won else -1.0, close, s["id"]))
-                done.append({**dict(s), "status": "won" if won else "lost", "score": f"{hg}:{ag}"})
+                row = {**dict(s), "status": "won" if won else "lost", "score": f"{hg}:{ag}"}
+                # 💰 условный банк: ставка из банка (реальная сумма, если пользователь её указал)
+                stake = s["real_stake"] or s["v_stake"]
+                b = c.execute("SELECT amount, started FROM bank WHERE chat_id=?", (s["chat_id"],)).fetchone() \
+                    if s["chat_id"] and stake else None
+                if b and s["created"] >= (b["started"] or ""):
+                    after = b["amount"] + (stake * (s["odds"] - 1) if won else -stake)
+                    c.execute("UPDATE bank SET amount=? WHERE chat_id=?", (after, s["chat_id"]))
+                    row.update(bank_before=b["amount"], bank_after=after)
+                done.append(row)
             elif ko < pd.Timestamp(today) - pd.Timedelta(days=7):  # матч перенесли / нет данных
                 c.execute("UPDATE signals SET status='void', profit=0 WHERE id=?", (s["id"],))
     if done:
@@ -395,7 +456,7 @@ def settle() -> list[dict]:
     return done
 
 
-def format_settled(rows: list[dict], bank: float | None = None) -> str:
+def format_settled(rows: list[dict], bank: float | None = None, chat_id: int | None = None) -> str:
     """🏁 Итоги сыгранных ставок: сыграла / не сыграла, прибыль или убыток в гривнах."""
     who = {"my": "Ваша ставка", "pinnacle": "Сигнал 🎯", "model": "Сигнал бота 🤖"}
     blocks, real_total, units_total = [], 0.0, 0.0
@@ -417,7 +478,10 @@ def format_settled(rows: list[dict], bank: float | None = None) -> str:
                          (f"<b>прибыль +{res:.0f} грн</b> (вернётся {st * odds:.0f} грн)" if won
                           else f"<b>убыток −{st:.0f} грн</b>"))
         else:
-            if bank and r.get("p"):
+            if r.get("v_stake"):
+                st = r["v_stake"]
+                hint = f"по совету бота это было бы {st:.0f} грн"
+            elif bank and r.get("p"):
                 st = max(1, round(bank * value.stake(r["p"], odds)))
                 hint = f"по совету бота это было бы {st} грн"
             else:
@@ -425,11 +489,17 @@ def format_settled(rows: list[dict], bank: float | None = None) -> str:
             res = st * (odds - 1) if won else -st
             lines.append(f"Учебная ставка (денег не ставили): {hint} → " +
                          (f"прибыль +{res:.0f} грн" if won else f"убыток −{st:.0f} грн"))
+        if r.get("bank_after") is not None:
+            lines.append(f"💰 Банк: {r['bank_before']:,.0f} → <b>{r['bank_after']:,.0f} грн</b>".replace(",", " "))
         blocks.append("\n".join(lines))
     out = [f"🏁 <b>Итоги матчей</b>", ""] + ["\n\n".join(blocks)]
     if len(rows) > 1 or real_total:
         out += ["", f"<b>Итого:</b> {units_total:+.2f} ед. (если ставить по 1 ед. на каждую)"
                 + (f", реальные <b>{real_total:+.0f} грн</b>" if real_total else "")]
+    if chat_id is not None and any(r.get("bank_after") is not None for r in rows):
+        bt = bank_text(chat_id)
+        if bt:
+            out += ["", bt]
     out += ["", "<i>Одна ставка ничего не значит — смотрим итог на дистанции в 📒 Дневнике.</i>"]
     return "\n".join(out)
 
@@ -471,7 +541,7 @@ def _clv_lines(rows) -> list[str]:
     return lines
 
 
-def report(days: int = 7) -> str:
+def report(days: int = 7, chat_id: int | None = None) -> str:
     since = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d")
     with closing(_db()) as c:
         closed = c.execute("SELECT * FROM signals WHERE status IN ('won','lost')").fetchall()
@@ -501,6 +571,8 @@ def report(days: int = 7) -> str:
         lines.append("  • 🤖 сигналы модели: "
                      f"{_summary([r for r in closed if r['source'] not in ('pinnacle', 'my')])}")
     lines += _real_lines(closed, pending)
+    if chat_id is not None and (bt := bank_text(chat_id)):
+        lines += ["", bt]
     lines += _clv_lines(closed)
     if week:
         lines += ["", "<b>Результаты за неделю:</b>"]

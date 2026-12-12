@@ -124,18 +124,22 @@ def _fair(league: str, home: str, away: str, adj: tuple[int, int], ttl: float | 
     return out, kickoff
 
 
-def _record(league, kickoff, home, away, pick, odds, p, edge, book) -> tuple[str, int | None]:
+def _record(league, kickoff, home, away, pick, odds, p, edge, book, chat_id=None) -> tuple[str, int | None]:
     """Записать value-ставку в дневник. Возвращает (пояснение, id записи)."""
     import journal
     if kickoff is None:
         return "в дневник не записал: матча нет в расписании", None
     try:
+        bank = journal.get_bank(chat_id)  # 💰 условная ставка — по совету бота из текущего банка
+        # как в сообщении бота: «ставка ~1.1% банка ≈ 22 грн» (процент округлён до десятых)
+        v_stake = max(1, round(bank * round(value.stake(p, odds) * 100, 1) / 100)) if bank else None
         with closing(journal._db()) as c, c:
             cur = c.execute(
                 "INSERT OR IGNORE INTO signals (created, league, kickoff, home, away, market, pick, odds, "
-                "p, p_model, p_market, edge, last_odds, source, book) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "p, p_model, p_market, edge, last_odds, source, book, chat_id, v_stake) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (datetime.now().isoformat(timespec="seconds"), league, kickoff.strftime("%Y-%m-%d"), home, away,
-                 PICKS[pick][0], pick, odds, p, None, p, edge, odds, "my", book or None))
+                 PICKS[pick][0], pick, odds, p, None, p, edge, odds, "my", book or None, chat_id, v_stake))
             row = c.execute("SELECT id FROM signals WHERE league=? AND kickoff=? AND home=? AND away=? AND pick=?",
                             (league, kickoff.strftime("%Y-%m-%d"), home, away, pick)).fetchone()
     except sqlite3.Error as exc:
@@ -219,7 +223,7 @@ def check_watches() -> list[tuple[int, str, list[tuple[int, str]]]]:
                 continue
             with closing(journal._db()) as c, c:
                 c.execute("UPDATE watches SET status='done' WHERE id=?", (w["id"],))
-            note, sid = _record(league, kickoff, home, away, w["pick"], w["odds"], p, ev, w["book"])
+            note, sid = _record(league, kickoff, home, away, w["pick"], w["odds"], p, ev, w["book"], w["chat_id"])
             if sid:
                 bets.setdefault(w["chat_id"], []).append((sid, f"{w['pick']} {w['odds']:.2f}"))
             book = escape(w["book"]) if w["book"] else "вашего букмекера"
@@ -262,7 +266,7 @@ def check(league: str, home: str, away: str, adj: tuple[int, int], text: str,
         elif ev >= edge_min:
             if chat_id is not None:
                 _drop_watch(chat_id, league, home, away, pick)
-            note, sid = _record(league, kickoff, home, away, pick, odds, p, ev, book)
+            note, sid = _record(league, kickoff, home, away, pick, odds, p, ev, book, chat_id)
             if sid:
                 bets.append((sid, f"{pick} {odds:.2f}"))
             risk = " (высокий коэф. — большой разброс)" if odds > config.MAX_ODDS else ""

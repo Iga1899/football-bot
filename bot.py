@@ -303,15 +303,24 @@ BANK_HELP = ("💰 <b>Банк</b> — деньги, которые вы отл�
              "Выключить: <b>/bank 0</b>")
 
 
-async def do_bank(update, arg: str = ""):
+async def do_bank(update, arg: str = "", confirmed: bool = False):
     chat_id = update.effective_chat.id
     digits = re.sub(r"[^\d]", "", arg.split(".")[0].split(",")[0])
+    info = await asyncio.to_thread(journal.bank_info, chat_id)
     if not digits:
-        cur = await asyncio.to_thread(journal.get_bank, chat_id)
-        now = f"Сейчас банк: <b>{cur:,.0f} грн</b>".replace(",", " ") if cur else "Банк пока не указан."
+        now = await asyncio.to_thread(journal.bank_text, chat_id) if info else "Банк пока не указан."
         await send(update, f"{now}\n\n{BANK_HELP}")
         return
     amount = float(digits)
+    # банк уже «живёт» (были ставки) — не сбрасываем случайно, спросим
+    if info and (info["n"] or info["in_play"]) and not confirmed:
+        now = await asyncio.to_thread(journal.bank_text, chat_id)
+        markup = InlineKeyboardMarkup([[InlineKeyboardButton(
+            f"🔄 Начать заново с {amount:,.0f} грн".replace(",", " "), callback_data=f"bk|{int(amount)}")]])
+        await send(update, f"{now}\n\nНачать условный банк заново с <b>{amount:,.0f} грн</b>? ".replace(",", " ")
+                   .replace(now.replace(",", " "), now) +
+                   "Текущий результат обнулится (дневник ставок останется).", markup)
+        return
     await asyncio.to_thread(journal.set_bank, chat_id, amount)
     if amount <= 0:
         await send(update, "💰 Банк выключен: ставка снова будет только в % банка.")
@@ -319,6 +328,8 @@ async def do_bank(update, arg: str = ""):
     ex = max(1, round(amount * 0.02))
     await send(update, f"💰 Банк: <b>{amount:,.0f} грн</b> ✅\n".replace(",", " ") +
                f"Теперь рядом со ставкой будет сумма в гривнах. Например, ставка 2% банка — это <b>{ex} грн</b>.\n"
+               "Это <b>условный банк</b>: каждая ✅-ставка через «✍️ Мой коэффициент» ставится из него "
+               "по совету бота, а после матча банк растёт или уменьшается. Посмотреть — /bank\n"
                "<i>Больше этой суммы на одну ставку не ставьте, даже если очень хочется.</i>")
 
 
@@ -489,7 +500,7 @@ async def cmd_watch(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 @restricted
 async def cmd_journal(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await run_job(update, journal.report)
+    await run_job(update, journal.report, 7, update.effective_chat.id)
 
 
 # ---------- фоновые задачи дневника ----------
@@ -610,7 +621,7 @@ async def job_settle(context: ContextTypes.DEFAULT_TYPE):
             continue
         bank = await asyncio.to_thread(journal.get_bank, chat_id)
         try:
-            await context.bot.send_message(chat_id, journal.format_settled(rows, bank), parse_mode=ParseMode.HTML)
+            await context.bot.send_message(chat_id, journal.format_settled(rows, bank, chat_id), parse_mode=ParseMode.HTML)
         except Exception as exc:  # noqa: BLE001
             log.warning("Не отправил итоги в %s: %s", chat_id, exc)
 
@@ -649,8 +660,13 @@ async def job_free(context: ContextTypes.DEFAULT_TYPE):
 
 async def job_report(context: ContextTypes.DEFAULT_TYPE):
     await job_settle(context)
-    text = await asyncio.to_thread(journal.report)
-    await broadcast(context, text)
+    for chat_id in await asyncio.to_thread(journal.chats):
+        try:
+            text = await asyncio.to_thread(journal.report, 7, chat_id)
+            await context.bot.send_message(chat_id, await asyncio.to_thread(journal.with_uah, text, chat_id),
+                                           parse_mode=ParseMode.HTML)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Не отправил отчёт в %s: %s", chat_id, exc)
 
 
 @restricted
@@ -664,7 +680,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         slash = {"bank": lambda: do_bank(update, arg), "watch": lambda: do_watch(update),
                  "alerts": lambda: do_alerts(update, arg),
                  "morning": lambda: do_morning(update, context),
-                 "tuning": lambda: do_tuning(update), "pinnacle": lambda: run_job(update, pinnacle.text_league, league), "journal": lambda: run_job(update, journal.report),
+                 "tuning": lambda: do_tuning(update), "pinnacle": lambda: run_job(update, pinnacle.text_league, league), "journal": lambda: run_job(update, journal.report, 7, update.effective_chat.id),
                  "matches": lambda: do_matches(update, league, False), "value": lambda: do_matches(update, league, True),
                  "rating": lambda: do_rating(update, league), "backtest": lambda: do_backtest(update, league),
                  "start": lambda: do_help(update, context), "help": lambda: do_help(update, context),
@@ -681,7 +697,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         BTN_LEAGUE: lambda: do_league_menu(update, context),
         BTN_BACKTEST: lambda: do_backtest(update, league),
         BTN_HELP: lambda: do_help(update, context),
-        BTN_JOURNAL: lambda: run_job(update, journal.report),
+        BTN_JOURNAL: lambda: run_job(update, journal.report, 7, update.effective_chat.id),
     }
     if text in menu:
         context.chat_data.pop("my", None)
@@ -758,6 +774,8 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await q.edit_message_reply_markup(kb_morning(chosen))
             except Exception:  # noqa: BLE001
                 pass
+    elif kind == "bk" and len(parts) == 2 and parts[1].isdigit():
+        await do_bank(update, parts[1], confirmed=True)
     elif kind == "uw":
         n = await asyncio.to_thread(myodds.watch_clear, update.effective_chat.id)
         await send(update, f"🚫 Слежка отменена ({n}).")
