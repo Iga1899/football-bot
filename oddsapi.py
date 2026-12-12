@@ -159,16 +159,24 @@ def events(sport: str) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def scores(sport: str, ttl_hours: float = 24, priority: bool = True) -> pd.DataFrame:
-    """Результаты матчей за последние 3 дня."""
+def scores(sport: str, ttl_hours: float = 24, priority: bool = True, unfinished: bool = False) -> pd.DataFrame:
+    """Результаты матчей за последние 3 дня. unfinished=True — ещё и неоконченные матчи
+    (колонки done и ko — время начала по Киеву), чтобы понять, не устарел ли кэш."""
     data = _call(f"{sport}/scores", {"daysFrom": 3, "dateFormat": "iso"}, f"{sport}_scores.json", ttl_hours,
                  priority=priority)
     rows = []
     for e in data:
-        if not e.get("completed") or not e.get("scores"):
+        done = bool(e.get("completed") and e.get("scores"))
+        if not done and not unfinished:
             continue
-        sc = {s["name"]: int(s["score"]) for s in e["scores"]}
-        ts = pd.Timestamp(e["commence_time"]).tz_convert(config.TIMEZONE)
-        rows.append({"date": ts.tz_localize(None).normalize(), "home": e["home_team"], "away": e["away_team"],
-                     "hg": sc.get(e["home_team"]), "ag": sc.get(e["away_team"])})
+        try:
+            sc = {s["name"]: int(s["score"]) for s in e.get("scores") or []}
+        except (TypeError, ValueError, KeyError):
+            sc, done = {}, False
+        ts = pd.Timestamp(e["commence_time"]).tz_convert(config.TIMEZONE).tz_localize(None)
+        row = {"date": ts.normalize(), "home": e["home_team"], "away": e["away_team"],
+               "hg": sc.get(e["home_team"]) if done else None, "ag": sc.get(e["away_team"]) if done else None}
+        if unfinished:
+            row.update(done=done, ko=ts)
+        rows.append(row)
     return pd.DataFrame(rows)

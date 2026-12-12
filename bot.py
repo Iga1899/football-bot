@@ -850,7 +850,7 @@ def main() -> None:
 
     jq = app.job_queue
     jq.run_repeating(job_scan, interval=3 * 3600, first=90, name="scan")
-    jq.run_repeating(job_settle, interval=2 * 3600, first=300, name="settle")
+    jq.run_repeating(job_settle, interval=30 * 60, first=300, name="settle")
     jq.run_repeating(job_moves, interval=3600, first=500, name="moves")
     jq.run_repeating(job_free, interval=6 * 3600, first=900, name="free")
     jq.run_daily(job_refresh, time=dt.time(config.MOVES_HOUR, 0, tzinfo=ZoneInfo(config.TIMEZONE)), name="refresh")

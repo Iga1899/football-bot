@@ -375,35 +375,63 @@ def _won(pick: str, hg: int, ag: int) -> bool:
             "ТБ 2.5": hg + ag >= 3, "ТМ 2.5": hg + ag <= 2}[pick]
 
 
-def _fast_scores(league: str) -> pd.DataFrame:
-    """Свежие результаты из The Odds API (football-data обновляется раз в 1–3 дня). 2 кредита, кэш 3 ч."""
+GAME_LEN = pd.Timedelta(minutes=115)  # матч с перерывом и добавленным временем
+
+
+def _fast_scores(league: str, wanted: list[tuple[str, str, str]] | None = None) -> pd.DataFrame:
+    """Свежие результаты из The Odds API (football-data обновляется раз в 1–3 дня). 2 кредита.
+    Обычно кэш 3 ч, но если наш матч уже должен был закончиться, а в кэше он ещё не окончен
+    (запомнили счёт по ходу игры) — спрашиваем заново, не чаще раза в 15 минут."""
     import oddsapi
     import pinnacle
     sport = pinnacle.sport_of(league)
     if not sport or not oddsapi.enabled():
         return pd.DataFrame()
-    try:
-        df = oddsapi.scores(sport, ttl_hours=3, priority=False)
-    except Exception as exc:  # noqa: BLE001
-        log.info("Быстрые результаты %s: %s", league, exc)
-        return pd.DataFrame()
-    if df.empty:
-        return df
     import crossleague
     try:
         pool = pinnacle._team_pool(league)
     except Exception:  # noqa: BLE001
         pool = []
-    df["home"] = [crossleague.map_team(t, pool) or t for t in df["home"]]
-    df["away"] = [crossleague.map_team(t, pool) or t for t in df["away"]]
+
+    def get(ttl, priority=False):
+        df = oddsapi.scores(sport, ttl_hours=ttl, priority=priority, unfinished=True)
+        if not df.empty:
+            df["home"] = [crossleague.map_team(t, pool) or t for t in df["home"]]
+            df["away"] = [crossleague.map_team(t, pool) or t for t in df["away"]]
+        return df
+
+    try:
+        df = get(3)
+        now = _now()
+        ttl = None
+        for home, away, day in wanted or []:
+            m = df[(df["home"] == home) & (df["away"] == away)] if not df.empty else df
+            if m.empty:
+                if day >= (now - pd.Timedelta(days=1)).strftime("%Y-%m-%d"):
+                    ttl = ttl or 1.0  # матча нет в ответе (кэш с утра?) — обновим, но не чаще раза в час
+            elif not m["done"].any() and ((m["ko"] + GAME_LEN <= now) & (now <= m["ko"] + pd.Timedelta(hours=6))).any():
+                ttl = 0.25  # по времени уже закончился, а в кэше ещё идёт — спросим заново (раз в 15 мин)
+        if ttl:
+            df = get(ttl, priority=True)
+    except Exception as exc:  # noqa: BLE001
+        log.info("Быстрые результаты %s: %s", league, exc)
+        return pd.DataFrame()
+    if df.empty:
+        return df
+    df = df[df["done"]].drop(columns=["done", "ko"])
     return df.dropna(subset=["hg", "ag"])
+
+
+def _now() -> pd.Timestamp:
+    """Сейчас по Киеву (сервер может жить в другом часовом поясе)."""
+    return pd.Timestamp.now(tz=config.TIMEZONE).tz_localize(None)
 
 
 def settle() -> list[dict]:
     """Проверить результаты сыгранных матчей. Возвращает закрытые сигналы (для уведомлений)."""
-    today = datetime.now().strftime("%Y-%m-%d")
+    today = _now().strftime("%Y-%m-%d")
     done: list[dict] = []
-    now_h = datetime.now().hour
+    now_h = _now().hour
     with closing(_db()) as c, c:
         # сегодняшние матчи — тоже: вечером результат может уже быть
         pending = c.execute("SELECT * FROM signals WHERE status='pending' AND kickoff <= ?", (today,)).fetchall()
@@ -420,9 +448,10 @@ def settle() -> list[dict]:
                     base = pd.DataFrame()
                 # для ставок «✍️» и «🎯» не ждём football-data: берём свежий счёт (только если матч уже мог закончиться)
                 fresh = pd.DataFrame()
-                if any(p["league"] == s["league"] and p["source"] in ("my", "pinnacle") and
-                       (p["kickoff"] < today or now_h >= 17) for p in pending):
-                    fresh = _fast_scores(s["league"])
+                mine = [p for p in pending if p["league"] == s["league"] and p["source"] in ("my", "pinnacle")
+                        and (p["kickoff"] < today or now_h >= 15)]
+                if mine:
+                    fresh = _fast_scores(s["league"], sorted({(p["home"], p["away"], p["kickoff"]) for p in mine}))
                 frames = [f[["date", "home", "away", "hg", "ag"] + [k for k in PICK_COL.values() if k in f.columns]]
                           for f in (base, fresh) if not f.empty]
                 by_league[s["league"]] = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
