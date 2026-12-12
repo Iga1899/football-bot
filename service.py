@@ -584,13 +584,41 @@ def text_rating(league: str) -> str:
     model, df = get(league)
     pool, note = _rating_pool(league, model, df)
     r = model.rating().set_index("team").loc[pool].reset_index()
+    table = _table_places(df)
     lines = [stale_note(df) + f"<b>Рейтинг силы — {data.LEAGUES[league]['name']}</b>" +
              (f"\n<i>{note}</i>" if note else ""),
-             "<i>голы за/против за матч против средней команды</i>", "<pre>"]
+             "<i>Это НЕ турнирная таблица. Это насколько сильно команда играет на самом деле, "
+             "по голам (с учётом соперников, свежие матчи важнее). Место в таблице зависит ещё и от удачи "
+             "и календаря — поэтому команда может быть 8-й по силе, а в таблице ниже или выше.</i>",
+             "<pre>", " #  Команда         Заб  Проп Сила" + (" Табл" if table else "")]
     for i, x in r.iterrows():
-        lines.append(f"{i + 1:>2}. {x.team[:16]:<16} {x.gf:4.2f} {x.ga:4.2f} {x['diff']:+.2f}")
+        place = table.get(x.team)
+        lines.append(f"{i + 1:>2}. {x.team[:15]:<15} {x.gf:4.2f} {x.ga:4.2f} {x['diff']:+.2f}" +
+                     (f" {place:>3}" if table and place else (" " * 4 if table else "")))
     lines.append("</pre>")
+    lines.append("<i>Заб/Проп — сколько забила бы и пропустила за матч против средней команды лиги. "
+                 "Сила = Заб − Проп. Табл — место в текущей турнирной таблице "
+                 "(по матчам в базе бота, может отставать на 1–2 тура).</i>")
     return "\n".join(lines)
+
+
+def _table_places(df: pd.DataFrame) -> dict[str, int]:
+    """Места в турнирной таблице текущего сезона по сыгранным матчам из базы."""
+    if df is None or df.empty or "hg" not in df.columns:
+        return {}
+    last = df["date"].max()
+    start = pd.Timestamp(last.year if last.month >= 7 else last.year - 1, 7, 1)
+    s = df[(df["date"] >= start)].dropna(subset=["hg", "ag"])
+    if len(s) < 10:
+        return {}
+    pts, gd, gf = {}, {}, {}
+    for h, a, hg, ag in zip(s["home"], s["away"], s["hg"], s["ag"]):
+        for t, f, g in ((h, hg, ag), (a, ag, hg)):
+            pts[t] = pts.get(t, 0) + (3 if f > g else 1 if f == g else 0)
+            gd[t] = gd.get(t, 0) + f - g
+            gf[t] = gf.get(t, 0) + f
+    order = sorted(pts, key=lambda t: (-pts[t], -gd[t], -gf[t]))
+    return {t: i + 1 for i, t in enumerate(order)}
 
 
 def text_teams(league: str) -> str:
