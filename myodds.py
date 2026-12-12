@@ -69,6 +69,23 @@ def parse(text: str) -> tuple[list[tuple[str, float]], str]:
     return best
 
 
+def parse_lines(text: str) -> list[tuple[str, float, str]]:
+    """Несколько строк — у каждой может быть своя контора:
+    «П2 6.20 Vbet\nП1 1.62, ТБ 1.78 GGBET» -> [("П2", 6.2, "Vbet"), ("П1", 1.62, "GGBET"), ("ТБ 2.5", 1.78, "GGBET")]."""
+    parts = [x for x in re.split(r"[\n;]+", text) if x.strip()]
+    parsed = [parse(x) for x in parts]
+    books = {b for pk, b in parsed if pk and b}
+    common = next(iter(books)) if len(books) == 1 else ""
+    out: dict[str, tuple[float, str]] = {}
+    for pk, b in parsed:
+        for pick, odds in pk:
+            out[pick] = (odds, b or common)
+    if not out:  # вдруг всё в одной строке без разделителей
+        pk, b = parse(text)
+        out = {pick: (odds, b) for pick, odds in pk}
+    return [(pick, odds, b) for pick, (odds, b) in out.items()]
+
+
 def _fixture(league: str, home: str, away: str):
     fx = data.load_fixtures(league, days=14)
     if fx.empty:
@@ -240,19 +257,22 @@ def check_watches() -> list[tuple[int, str, list[tuple[int, str]]]]:
 def check(league: str, home: str, away: str, adj: tuple[int, int], text: str,
           chat_id: int | None = None) -> tuple[str, list[tuple[int, str]]]:
     """Текст ответа и [(id ставки в дневнике, подпись)] — для кнопок «💵 Я поставил»."""
-    picks, book = parse(text)
+    picks = parse_lines(text)
     if not picks:
         raise service.UserError("Не понял коэффициент. Напишите, например: <b>П1 2.55</b> или <b>ТБ 1.90</b>")
     fair, kickoff = _fair(league, home, away, adj)
-    where = f" у {escape(book)}" if book else ""
+    books = {b for _, _, b in picks}
+    one = len(books) == 1
+    where = f" у {escape(next(iter(books)))}" if one and next(iter(books)) else ""
     lines = [f"✍️ <b>{escape(home)} — {escape(away)}</b>: ваши коэффициенты{where}", ""]
     srcs = []
     watched = []
     bets: list[tuple[int, str]] = []
     future = kickoff is not None and kickoff > _now()
-    for pick, odds in picks:
+    for pick, odds, book in picks:
+        at = f" у {escape(book)}" if book and not one else ""
         if pick not in fair:
-            lines.append(f"❔ {pick} @ {odds:.2f} — нет данных для сравнения")
+            lines.append(f"❔ {pick} @ {odds:.2f}{at} — нет данных для сравнения")
             continue
         p, src = fair[pick]
         edge_min = config.PIN_EDGE if src.startswith("линия ") else config.VALUE_EDGE
@@ -261,7 +281,7 @@ def check(league: str, home: str, away: str, adj: tuple[int, int], text: str,
         ev = p * odds - 1
         honest, need = 1 / p, (1 + edge_min) / p
         if ev > config.MAX_EDGE:
-            lines.append(f"⚠️ {pick} @ {odds:.2f} — честный {honest:.2f}, перевес +{ev * 100:.0f}% — "
+            lines.append(f"⚠️ {pick} @ {odds:.2f}{at} — честный {honest:.2f}, перевес +{ev * 100:.0f}% — "
                          "слишком много, проверьте матч, исход и коэффициент")
         elif ev >= edge_min:
             if chat_id is not None:
@@ -270,10 +290,10 @@ def check(league: str, home: str, away: str, adj: tuple[int, int], text: str,
             if sid:
                 bets.append((sid, f"{pick} {odds:.2f}"))
             risk = " (высокий коэф. — большой разброс)" if odds > config.MAX_ODDS else ""
-            lines.append(f"✅ {pick} @ {odds:.2f} — <b>value!</b> Честный {honest:.2f}, перевес +{ev * 100:.1f}%, "
+            lines.append(f"✅ {pick} @ {odds:.2f}{at} — <b>value!</b> Честный {honest:.2f}, перевес +{ev * 100:.1f}%, "
                          f"ставка ~{value.stake(p, odds) * 100:.1f}% банка{risk}. <i>{note}</i>")
         else:
-            lines.append(f"❌ {pick} @ {odds:.2f} — не value: честный {honest:.2f}, "
+            lines.append(f"❌ {pick} @ {odds:.2f}{at} — не value: честный {honest:.2f}, "
                          f"value начинается от {need:.2f} ({ev * 100:+.1f}%)")
             if chat_id is not None and future and ev >= -WATCH_GAP and odds <= config.MAX_ODDS:
                 _add_watch(chat_id, league, home, away, adj, pick, odds, book, kickoff)
