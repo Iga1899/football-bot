@@ -48,7 +48,19 @@ def _fair(book: dict) -> dict:
             inv = [1 / book[k] for k in keys]
             s = sum(inv)
             out.update({k: x / s for k, x in zip(keys, inv)})
+    if _placeholder(out):  # заглушка вместо линии — по 1X2 не сравниваем
+        for k in ("h", "d", "a"):
+            out.pop(k, None)
     return out
+
+
+def _placeholder(p: dict) -> bool:
+    """Линия-заглушка: все три исхода ~по 33% (например 3.03 / 2.94 / 3.03). Так Pinnacle держит матчи,
+    по которым ещё не открыл настоящую линию. В реальном футболе ничья так же вероятна, как победа, не бывает."""
+    if not all(k in p for k in ("h", "d", "a")):
+        return False
+    vals = [p["h"], p["d"], p["a"]]
+    return max(vals) - min(vals) < 0.04 and p["d"] > 0.31
 
 
 def _p_over_line(lam: float, line: float) -> float:
@@ -175,6 +187,10 @@ def value_bets(row: dict, edge: float | None = None) -> list[dict]:
     for market, pick, k in OUTCOMES:
         ev, odds = row.get(f"ev_{k}"), row.get(f"best_{k}")
         if ev is None or ev != ev or odds is None or odds > config.MAX_ODDS:
+            continue
+        if ev > config.MAX_EDGE:  # перевес +30% и больше — почти всегда ошибка в данных, а не value
+            log.info("Pinnacle: пропускаю подозрительный перевес %s %s @ %s (+%.0f%%)",
+                     row.get("home"), pick, odds, ev * 100)
             continue
         if ev >= edge:
             p = row[f"p_{k}"]
