@@ -94,6 +94,7 @@ def _fixture(league: str, home: str, away: str):
     return row.iloc[0] if not row.empty else None
 
 
+WRONG_MATCH = 0.25  # коэффициент на 25% ниже честного — почти наверняка другой матч
 WATCH_GAP = 0.10  # следим, если до value не хватает не больше 10%
 
 
@@ -291,6 +292,16 @@ def check(league: str, home: str, away: str, adj: tuple[int, int], text: str,
     watched = []
     bets: list[tuple[int, str]] = []
     future = kickoff is not None and kickoff > _now()
+    # Защита от коэффициентов другого матча: у настоящей конторы на нужный матч коэффициент не бывает
+    # на 25% ниже честного (маржа 5–10%). Если так — скорее всего, прислали линию другого матча.
+    odd = [(pick, odds) for pick, odds, _ in picks if pick in fair and odds <= 10
+           and fair[pick][0] * odds - 1 <= -WRONG_MATCH]
+    if odd and not any(adj):
+        shown = ", ".join(f"{pick} {odds:.2f} (честный {1 / fair[pick][0]:.2f})" for pick, odds in odd)
+        return (f"⚠️ <b>{escape(home)} — {escape(away)}</b>: эти коэффициенты не похожи на этот матч.\n"
+                f"{shown} — слишком далеко от честной цены.\n\n"
+                "Возможно, это коэффициенты <b>другого матча</b>. Я ничего не записал.\n"
+                "Откройте прогноз нужного матча, нажмите «✍️ Мой коэффициент» и пришлите коэффициенты ещё раз."), []
     for pick, odds, book in picks:
         at = f" у {escape(book)}" if book and not one else ""
         if pick not in fair:
