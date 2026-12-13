@@ -105,6 +105,17 @@ def _current_teams(model: Model, df: pd.DataFrame) -> list[str]:
     return [t for t in model.teams if t in cur] or model.teams
 
 
+def _sound(name: str) -> str:
+    """Грубый «звуковой» ключ английского названия, чтобы русская запись на слух находила команду."""
+    s = name.lower()
+    for x, y in (("kh", "h"), ("uo", "w"), ("ua", "wa"), ("ph", "f"), ("th", "t"), ("ck", "k"), ("wh", "w"),
+                 ("v", "w"), ("c", "k"), ("q", "k"), ("x", "ks"), ("y", "i"), ("j", "dj"), ("'", ""),
+                 ("d", "t"), ("b", "p"), ("g", "k"), ("z", "s")):
+        s = s.replace(x, y)
+    s = re.sub(r"[aeiou]+", lambda m: "a" if m.group(0)[0] in "ao" else "i", s)
+    return re.sub(r"(.)\1+", r"\1", re.sub(r"[^a-z ]", "", s)).strip()
+
+
 def resolve_team(model: Model, df: pd.DataFrame, query: str, strict: bool = False) -> str:
     """Найти команду по запросу. strict=True — только точные совпадения (для поиска лиги)."""
     q = " ".join(query.strip().lower().translate(_UA2RU).split())
@@ -146,6 +157,13 @@ def resolve_team(model: Model, df: pd.DataFrame, query: str, strict: bool = Fals
     close = difflib.get_close_matches(q, list(low), n=1, cutoff=0.8)
     if close:
         return low[close[0]]
+    # «по звучанию»: вотворд / уотфорд / votford → Watford
+    keys = {}
+    for t in current:
+        keys.setdefault(_sound(t), t)
+    close = difflib.get_close_matches(_sound(q), list(keys), n=1, cutoff=0.8) if len(q) >= 4 else []
+    if close:
+        return keys[close[0]]
     hint = ", ".join((starts or contains)[:5])
     raise UserError(f"Не нашёл команду «{escape(query)}»." + (f" Может: {escape(hint)}?" if hint else
                     " Список команд: /teams"))
