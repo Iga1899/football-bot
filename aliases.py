@@ -73,6 +73,7 @@ ALIASES: dict[str, list[str]] = {
     "трабзонспор": ["Trabzonspor"], "башакшехир": ["Buyuksehyr", "Basaksehir"], "гёзтепе": ["Goztep"],
     "паок": ["PAOK"], "аек": ["AEK"], "панатинаикос": ["Panathinaikos"], "арис": ["Aris"],
     "абердин": ["Aberdeen"], "хартс": ["Hearts"], "хиберниан": ["Hibernian"],
+    "мазервелл": ["Motherwell"], "мотервелл": ["Motherwell"], "мазервел": ["Motherwell"], "мотервел": ["Motherwell"],
     # Украина (названия как в API-Football; несколько вариантов на случай отличий)
     "шахтер": ["Shakhtar Donetsk", "Shakhtar"], "шахтар": ["Shakhtar Donetsk", "Shakhtar"],
     "динамо киев": ["Dynamo Kyiv", "Dinamo Kiev", "Dynamo Kiev", "Dinamo Kyiv"], "динамо кийв": ["Dynamo Kyiv", "Dinamo Kiev", "Dynamo Kiev", "Dinamo Kyiv"],
