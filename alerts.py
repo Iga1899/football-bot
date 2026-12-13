@@ -97,6 +97,7 @@ def moves() -> str | None:
     today = now.strftime("%Y-%m-%d")
     out = []
     with closing(_db()) as c, c:
+        by_match: dict[str, list[str]] = {}
         groups = c.execute("SELECT league, home, away, k, date, time FROM snaps WHERE date >= ? AND ts >= ? "
                            "GROUP BY league, home, away, k HAVING COUNT(*) >= 2", (today, since)).fetchall()
         for g in groups:
@@ -120,10 +121,13 @@ def moves() -> str | None:
             d = pd.Timestamp(g["date"])
             need = (1 + config.PIN_EDGE) * new
             info = data.LEAGUES.get(g["league"], {})
-            out += ["", f"<b>{escape(g['home'])} — {escape(g['away'])}</b> "
-                        f"({info.get('short', info.get('name', ''))}, {WD[d.weekday()]} {d:%d.%m} {g['time'] or ''})",
-                    f"{NAMES[g['k']]}: честный был {old:.2f} → стал <b>{new:.2f}</b> ({drop * 100:.0f}%)",
-                    f"Если у вашей конторы на {NAMES[g['k']]} ещё <b>{need:.2f}</b> или больше — это value."]
+            head = (f"<b>{escape(g['home'])} — {escape(g['away'])}</b> "
+                    f"({info.get('short', info.get('name', ''))}, {WD[d.weekday()]} {d:%d.%m} {g['time'] or ''})")
+            by_match.setdefault(head, []).extend([
+                f"{NAMES[g['k']]}: честный был {old:.2f} → стал <b>{new:.2f}</b> ({drop * 100:.0f}%)",
+                f"Если у вашей конторы на {NAMES[g['k']]} ещё <b>{need:.2f}</b> или больше — это value."])
+    for head, rows_ in by_match.items():  # несколько исходов одного матча — одним блоком
+        out += ["", head] + rows_
     if not out:
         return None
     return ("🔥 <b>Резкое движение линии</b>\n"
