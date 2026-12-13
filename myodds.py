@@ -157,13 +157,35 @@ def _record(league, kickoff, home, away, pick, odds, p, edge, book, chat_id=None
                 "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (datetime.now().isoformat(timespec="seconds"), league, kickoff.strftime("%Y-%m-%d"), home, away,
                  PICKS[pick][0], pick, odds, p, None, p, edge, odds, "my", book or None, chat_id, v_stake))
-            row = c.execute("SELECT id FROM signals WHERE league=? AND kickoff=? AND home=? AND away=? AND pick=?",
+            row = c.execute("SELECT id, source, status, chat_id, odds, book FROM signals "
+                            "WHERE league=? AND kickoff=? AND home=? AND away=? AND pick=?",
                             (league, kickoff.strftime("%Y-%m-%d"), home, away, pick)).fetchone()
+            fixed = False
+            if not cur.rowcount and row and row[1] == "my" and row[2] == "pending" and row[3] in (chat_id, None) \
+                    and (abs(row[4] - odds) > 1e-9 or (row[5] or "") != (book or "")):
+                # прислали исправленный коэффициент на тот же исход — обновляем запись, а не держим старую
+                c.execute("UPDATE signals SET created=?, odds=?, p=?, p_market=?, edge=?, last_odds=?, book=?, "
+                          "chat_id=?, v_stake=? WHERE id=?",
+                          (datetime.now().isoformat(timespec="seconds"), odds, p, p, edge, odds, book or None,
+                           chat_id, v_stake, row[0]))
+                fixed = True
     except sqlite3.Error as exc:
         log.warning("Мой коэффициент: не записал в дневник: %s", exc)
         return "в дневник записать не удалось", None
-    note = "записал в дневник 📒" if cur.rowcount else "этот исход на матч уже есть в дневнике"
+    note = ("записал в дневник 📒" if cur.rowcount else
+            "исправил в дневнике 📒" if fixed else "этот исход на матч уже есть в дневнике")
     return note, (row[0] if row else None)
+
+
+def _pending_my(league, kickoff, home, away, pick, chat_id) -> dict | None:
+    import journal
+    if kickoff is None or chat_id is None:
+        return None
+    with closing(journal._db()) as c:
+        r = c.execute("SELECT * FROM signals WHERE league=? AND kickoff=? AND home=? AND away=? AND pick=? AND "
+                      "source='my' AND status='pending' AND (chat_id=? OR chat_id IS NULL)",
+                      (league, kickoff.strftime("%Y-%m-%d"), home, away, pick, chat_id)).fetchone()
+    return dict(r) if r else None
 
 
 def _now():
@@ -295,6 +317,10 @@ def check(league: str, home: str, away: str, adj: tuple[int, int], text: str,
         else:
             lines.append(f"❌ {pick} @ {odds:.2f}{at} — не value: честный {honest:.2f}, "
                          f"value начинается от {need:.2f} ({ev * 100:+.1f}%)")
+            old = _pending_my(league, kickoff, home, away, pick, chat_id)
+            if old and abs(old["odds"] - odds) > 1e-9:
+                lines.append(f"   ↳ в дневнике осталась ваша прежняя ставка {pick} @ {old['odds']:.2f}. "
+                             "Если это была ошибка — удалите её: /mybets")
             if chat_id is not None and future and ev >= -WATCH_GAP and odds <= config.MAX_ODDS:
                 _add_watch(chat_id, league, home, away, adj, pick, odds, book, kickoff)
                 watched.append(f"{pick} {odds:.2f}")

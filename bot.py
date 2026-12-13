@@ -139,8 +139,27 @@ def kb_prediction(league: str, home: str, away: str, adj: tuple[int, int] = (0, 
 
 def kb_bets(bets: list[tuple[int, str]]) -> InlineKeyboardMarkup | None:
     """💵 Кнопки «Я поставил» под ✅-ставками."""
-    btns = [[InlineKeyboardButton(f"💵 Я поставил: {label}", callback_data=f"bet|{sid}")] for sid, label in bets[:5]]
+    btns = [[InlineKeyboardButton(f"💵 Я поставил: {label}", callback_data=f"bet|{sid}"),
+             InlineKeyboardButton("🗑 Удалить", callback_data=f"del|{sid}")] for sid, label in bets[:5]]
     return InlineKeyboardMarkup(btns) if btns else None
+
+
+def _bet_label(r: dict) -> str:
+    return f"{r['kickoff'][8:10]}.{r['kickoff'][5:7]} {r['home']} — {r['away']}: {r['pick']} {r['odds']:.2f}"
+
+
+async def do_mybets(update):
+    rows = await asyncio.to_thread(journal.my_pending, update.effective_chat.id)
+    if not rows:
+        await send(update, "✍️ Несыгравших ставок через «Мой коэффициент» сейчас нет.")
+        return
+    lines = ["✍️ <b>Ваши ставки, которые ещё не сыграли</b>", ""]
+    for r in rows:
+        lines.append(f"• {escape(_bet_label(r))}" + (f" у {escape(r['book'])}" if r["book"] else ""))
+    lines += ["", "Ошиблись с коэффициентом? Нажмите 🗑 под нужной ставкой — она исчезнет из дневника, "
+                  "и банк её не учтёт. Потом можно прислать правильный коэффициент через «✍️ Мой коэффициент»."]
+    btns = [[InlineKeyboardButton(f"🗑 {_bet_label(r)}"[:60], callback_data=f"del|{r['id']}")] for r in rows[:20]]
+    await send(update, "\n".join(lines), InlineKeyboardMarkup(btns))
 
 
 def kb_morning(chosen: list[str]) -> InlineKeyboardMarkup:
@@ -175,6 +194,7 @@ HELP = """<b>Футбольный бот-аналитик</b> ⚽
 ☀️ /morning — каждое утро матчи дня и пороги «Value от» по выбранным лигам.
 🔔 Бот сам присылает: 🔥 резкое движение линии, 🆓 «обратите внимание», 🏁 итоги ваших ставок (/alerts).
 💵 Под ✅-ставкой — «Я поставил»: бот посчитает вашу реальную прибыль в гривнах (в 📒 Дневнике).
+🗑 Ошиблись с коэффициентом? /mybets — список ваших ставок, ошибочную можно удалить. Или просто пришлите правильный коэффициент на тот же исход — бот исправит запись.
 Под прогнозом есть кнопки 🔻 — ослабить хозяев или гостей на 10% за нажатие, если у команды травмы или нет основных игроков (составы смотрите на любом сайте).
 
 <i>Прогнозы — это вероятности, а не гарантия. Букмекер всегда в плюсе на дистанции,
@@ -499,6 +519,11 @@ async def cmd_watch(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 @restricted
+async def cmd_mybets(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await do_mybets(update)
+
+
+@restricted
 async def cmd_journal(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await run_job(update, journal.report, 7, update.effective_chat.id)
 
@@ -752,6 +777,28 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await do_matches(update, key, False)
     elif kind == "pn" and len(parts) == 2:
         await run_job(update, pinnacle.text_league, parts[1])
+    elif kind == "del" and len(parts) == 2 and parts[1].isdigit():
+        r = await asyncio.to_thread(journal.get_signal, int(parts[1]))
+        if not r or r["source"] != "my" or r["status"] != "pending":
+            await send(update, "Эту ставку уже нельзя удалить: её нет или матч уже сыгран.")
+        else:
+            await send(update, f"🗑 Удалить ставку <b>{escape(_bet_label(r))}</b> из дневника?",
+                       InlineKeyboardMarkup([[InlineKeyboardButton("Да, удалить", callback_data=f"delx|{r['id']}"),
+                                              InlineKeyboardButton("Нет", callback_data="delno")]]))
+    elif kind == "delx" and len(parts) == 2 and parts[1].isdigit():
+        r = await asyncio.to_thread(journal.delete_signal, int(parts[1]), update.effective_chat.id)
+        text = (f"🗑 Удалил: <b>{escape(_bet_label(r))}</b>. В банке и дневнике её больше нет.\n"
+                "Правильный коэффициент можно прислать через «✍️ Мой коэффициент» в прогнозе матча."
+                if r else "Эту ставку уже нельзя удалить: её нет или матч уже сыгран.")
+        try:
+            await q.edit_message_text(text, parse_mode=ParseMode.HTML)
+        except Exception:  # noqa: BLE001
+            await send(update, text)
+    elif kind == "delno":
+        try:
+            await q.edit_message_text("Хорошо, ставку оставил.")
+        except Exception:  # noqa: BLE001
+            pass
     elif kind == "bet" and len(parts) == 2 and parts[1].isdigit():
         await ask_real_stake(update, context, int(parts[1]))
     elif kind == "rm" and len(parts) == 4:
@@ -815,6 +862,7 @@ async def post_init(app: Application) -> None:
         BotCommand("journal", "Дневник сигналов"),
         BotCommand("bank", "Банк в гривнах — ставка в грн"),
         BotCommand("watch", "Слежка за моими коэффициентами"),
+        BotCommand("mybets", "Мои ✍️-ставки: посмотреть и удалить ошибочную"),
         BotCommand("morning", "Утренняя шпаргалка на матчи дня"),
         BotCommand("alerts", "Автосигналы: 🔥 движение линии, 🆓, итоги"),
         BotCommand("tuning", "Настройки модели по всем лигам"),
@@ -841,6 +889,7 @@ def main() -> None:
     app.add_handler(CommandHandler("journal", cmd_journal))
     app.add_handler(CommandHandler("bank", cmd_bank))
     app.add_handler(CommandHandler("watch", cmd_watch))
+    app.add_handler(CommandHandler(["mybets", "undo"], cmd_mybets))
     app.add_handler(CommandHandler("morning", cmd_morning))
     app.add_handler(CommandHandler("alerts", cmd_alerts))
     app.add_handler(CommandHandler("tuning", restricted(lambda u, c: do_tuning(u))))

@@ -224,6 +224,24 @@ def get_signal(signal_id: int) -> dict | None:
     return dict(r) if r else None
 
 
+def my_pending(chat_id: int) -> list[dict]:
+    """Ещё не сыгравшие ✍️-ставки этого чата."""
+    with closing(_db()) as c:
+        rows = c.execute("SELECT * FROM signals WHERE source='my' AND status='pending' AND "
+                         "(chat_id=? OR chat_id IS NULL) ORDER BY kickoff, id", (chat_id,)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def delete_signal(signal_id: int, chat_id: int) -> dict | None:
+    """Удалить ошибочную ✍️-ставку (только свою и ещё не сыгравшую). Банк не трогаем: он меняется лишь после матча."""
+    with closing(_db()) as c, c:
+        r = c.execute("SELECT * FROM signals WHERE id=? AND source='my' AND status='pending' AND "
+                      "(chat_id=? OR chat_id IS NULL)", (signal_id, chat_id)).fetchone()
+        if r:
+            c.execute("DELETE FROM signals WHERE id=?", (signal_id,))
+    return dict(r) if r else None
+
+
 def set_real_stake(signal_id: int, amount: float | None) -> dict | None:
     with closing(_db()) as c, c:
         c.execute("UPDATE signals SET real_stake=? WHERE id=?", (amount, signal_id))
