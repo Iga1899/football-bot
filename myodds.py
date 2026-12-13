@@ -271,7 +271,8 @@ def check_watches() -> list[tuple[int, str, list[tuple[int, str]]]]:
                 f"✅ <b>{escape(home)} — {escape(away)}</b> ({w['kickoff'][8:10]}.{w['kickoff'][5:7]} "
                 f"{w['kickoff'][11:]})\n{w['pick']} @ {w['odds']:.2f} — <b>теперь value!</b> Честный {1 / p:.2f}, "
                 f"перевес +{ev * 100:.1f}%, ставка ~{value.stake(p, w['odds']) * 100:.1f}% банка.\n"
-                f"Проверьте, что у {book} всё ещё {w['odds']:.2f} или больше. <i>{note}</i>")
+                f"Проверьте, что у {book} всё ещё {w['odds']:.2f} или больше. <i>{note}</i>\n"
+                f"Если коэффициент уже ниже — нажмите «🗑 Удалить» под этим сообщением, чтобы не портить дневник.")
     return [(chat, "👀 <b>Слежка за коэффициентом</b>\n\n" + "\n\n".join(msgs)
              + "\n\n<i>Коэффициенты меняются быстро — смотрите в конторе перед ставкой.</i>", bets.get(chat, []))
             for chat, msgs in found.items()]
