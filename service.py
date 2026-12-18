@@ -169,7 +169,7 @@ def resolve_team(model: Model, df: pd.DataFrame, query: str, strict: bool = Fals
                     " Список команд: /teams"))
 
 
-def find_league(queries: list[str], preferred: str) -> tuple[str, list[str]]:
+def find_league(queries: list[str], preferred: str, strict_only: bool = False) -> tuple[str, list[str]]:
     """Найти лигу, где есть все команды из запроса. Сначала текущая лига, потом остальные;
     сначала точные совпадения, потом нечёткие. Возвращает (лига, найденные названия)."""
     # ЛЧ/ЛЕ — только списки матчей; свободный поиск пары идёт через «euro» (все клубы ClubElo)
@@ -177,13 +177,15 @@ def find_league(queries: list[str], preferred: str) -> tuple[str, list[str]]:
     if data.LEAGUES.get(preferred, {}).get("list_only"):
         preferred = "euro"
     order = [preferred] + [k for k in searchable if k != preferred]
-    for strict in (True, False):
+    for strict in ((True,) if strict_only else (True, False)):
         for lg in order:
             try:
                 model, df = get(lg)
                 return lg, [resolve_team(model, df, q, strict=strict) for q in queries]
             except UserError:
                 continue
+    if strict_only:
+        raise UserError("нет точного совпадения")
     # не нашли лигу со всеми командами: проверим, не из разных ли они лиг
     if len(queries) > 1:
         found = {}
@@ -214,14 +216,17 @@ def find_league(queries: list[str], preferred: str) -> tuple[str, list[str]]:
 def guess_pair(text: str, league: str) -> tuple[str, str] | None:
     """«милан наполи» без дефиса: пробуем разрезать по каждому пробелу."""
     words = text.split()
-    for i in range(1, len(words)):
-        a, b = " ".join(words[:i]), " ".join(words[i:])
-        try:
-            _, (h, w) = find_league([a, b], league)
-        except UserError:
-            continue
-        if h != w:
-            return a, b
+    # сначала ищем разрез, где обе команды найдены точно («West Brom | Sheffield united»),
+    # и только потом — приблизительно («West | Brom Sheffield united» дало бы West Ham)
+    for strict_only in (True, False):
+        for i in range(1, len(words)):
+            a, b = " ".join(words[:i]), " ".join(words[i:])
+            try:
+                _, (h, w) = find_league([a, b], league, strict_only=strict_only)
+            except UserError:
+                continue
+            if h != w:
+                return a, b
     return None
 
 
@@ -451,6 +456,10 @@ def matches(league: str, days: int = 7, only_value: bool = False) -> tuple[str, 
         raise
     fx = data.load_fixtures(league, days=days)
     name = data.LEAGUES[league]["name"]
+    if fx.empty and not only_value:
+        pin = _pinnacle_matches(league, days)
+        if pin:
+            return pin
     if fx.empty:
         return (f"{name}: ближайших матчей с линией на {days} дн. не найдено.\n"
                 "Можно спросить прогноз вручную: напишите «Команда1 - Команда2»"), []
@@ -494,6 +503,28 @@ def matches(league: str, days: int = 7, only_value: bool = False) -> tuple[str, 
     if only_value and not shown:
         out.append(f"\nНа ближайшие {days} дн. перевеса ≥{config.VALUE_EDGE * 100:.0f}% не найдено.")
     return "\n".join(out), pairs
+
+
+def _pinnacle_matches(league: str, days: int) -> tuple[str, list[tuple[str, str]]] | None:
+    """football-data ещё не выложил расписание (обновляется 1–2 раза в неделю) — берём матчи из линии Pinnacle."""
+    import pinnacle
+    if not pinnacle.sport_of(league):
+        return None
+    try:
+        df = pinnacle.lines(league, priority=False)
+    except Exception as exc:  # noqa: BLE001
+        log.info("Матчи из линии Pinnacle %s: %s", league, exc)
+        return None
+    if df.empty:
+        return None
+    df = df[df["date"] <= pd.Timestamp.now().normalize() + pd.Timedelta(days=days)]
+    if df.empty:
+        return None
+    pairs = list(dict.fromkeys(zip(df["home"], df["away"])))
+    text = pinnacle.text_league(league, days)
+    text += ("\n\n<i>Расписание football-data на эти дни ещё не вышло, поэтому список — по линии Pinnacle. "
+             "Прогноз и «✍️ Мой коэффициент» — кнопками ниже.</i>")
+    return text, pairs[:20]
 
 
 def _market_only(league: str, days: int) -> str | None:
