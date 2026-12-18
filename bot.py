@@ -6,6 +6,7 @@ from html import escape
 import logging
 import re
 import time
+STARTED = time.time()
 from functools import wraps
 
 from telegram import (BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, KeyboardButton,
@@ -518,6 +519,36 @@ async def cmd_watch(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await do_watch(update)
 
 
+def code_version() -> str:
+    """Версия кода на сервере: короткий номер коммита и его время (без вызова git — читаем .git напрямую)."""
+    import datetime as _dt
+    import pathlib
+    root = pathlib.Path(__file__).resolve().parent / ".git"
+    try:
+        head = (root / "HEAD").read_text().strip()
+        if head.startswith("ref:"):
+            ref = head.split(" ", 1)[1]
+            f = root / ref
+            if f.exists():
+                sha = f.read_text().strip()
+            else:  # ссылка упакована в packed-refs
+                sha = next(line.split()[0] for line in (root / "packed-refs").read_text().splitlines()
+                           if line.endswith(" " + ref))
+        else:
+            sha = head
+        when = _dt.datetime.fromtimestamp((root / "FETCH_HEAD").stat().st_mtime, ZoneInfo(config.TIMEZONE)) \
+            if (root / "FETCH_HEAD").exists() else None
+        return sha[:7] + (f" (проверял GitHub: {when:%d.%m %H:%M})" if when else "")
+    except Exception:  # noqa: BLE001
+        return "неизвестна"
+
+
+@restricted
+async def cmd_version(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await send(update, f"🔧 Версия бота: <code>{escape(code_version())}</code>\n"
+                       f"Запущен: {dt.datetime.fromtimestamp(STARTED, ZoneInfo(config.TIMEZONE)):%d.%m %H:%M} (по Киеву)")
+
+
 @restricted
 async def cmd_mybets(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await do_mybets(update)
@@ -890,6 +921,7 @@ def main() -> None:
     app.add_handler(CommandHandler("bank", cmd_bank))
     app.add_handler(CommandHandler("watch", cmd_watch))
     app.add_handler(CommandHandler(["mybets", "undo"], cmd_mybets))
+    app.add_handler(CommandHandler("version", cmd_version))
     app.add_handler(CommandHandler("morning", cmd_morning))
     app.add_handler(CommandHandler("alerts", cmd_alerts))
     app.add_handler(CommandHandler("tuning", restricted(lambda u, c: do_tuning(u))))
