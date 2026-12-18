@@ -79,7 +79,8 @@ def parse_lines(text: str) -> list[tuple[str, float, str]]:
     out: dict[str, tuple[float, str]] = {}
     for pk, b in parsed:
         for pick, odds in pk:
-            out[pick] = (odds, b or common)
+            if pick not in out or odds > out[pick][0]:  # один исход у нескольких контор — берём лучший коэффициент
+                out[pick] = (odds, b or common)
     if not out:  # вдруг всё в одной строке без разделителей
         pk, b = parse(text)
         out = {pick: (odds, b) for pick, odds in pk}
