@@ -153,6 +153,7 @@ async def do_mybets(update):
     rows = await asyncio.to_thread(journal.my_pending, update.effective_chat.id)
     if not rows:
         await send(update, "✍️ Несыгравших ставок через «Мой коэффициент» сейчас нет.")
+        await do_settled_list(update)
         return
     lines = ["✍️ <b>Ваши ставки, которые ещё не сыграли</b>", ""]
     for r in rows:
@@ -160,6 +161,22 @@ async def do_mybets(update):
     lines += ["", "Ошиблись с коэффициентом? Нажмите 🗑 под нужной ставкой — она исчезнет из дневника, "
                   "и банк её не учтёт. Потом можно прислать правильный коэффициент через «✍️ Мой коэффициент»."]
     btns = [[InlineKeyboardButton(f"🗑 {_bet_label(r)}"[:60], callback_data=f"del|{r['id']}")] for r in rows[:20]]
+    await send(update, "\n".join(lines), InlineKeyboardMarkup(btns))
+    await do_settled_list(update)
+
+
+async def do_settled_list(update):
+    rows = await asyncio.to_thread(journal.my_recent_settled, update.effective_chat.id)
+    if not rows:
+        return
+    lines = ["🏁 <b>Сыгравшие ставки за последние 10 дней</b>", ""]
+    for r in rows:
+        lines.append(f"{'✅' if r['status'] == 'won' else '❌'} {escape(_bet_label(r))}"
+                     + (f" у {escape(r['book'])}" if r["book"] else ""))
+    lines += ["", "Если ставка попала в дневник по ошибке (такого коэффициента уже не было) — нажмите ↩️, "
+                  "она не будет учитываться, а банк вернётся назад. Не аннулируйте ставки просто потому, "
+                  "что они проиграли — иначе дневник будет врать."]
+    btns = [[InlineKeyboardButton(f"↩️ {_bet_label(r)}"[:60], callback_data=f"vd|{r['id']}")] for r in rows[:15]]
     await send(update, "\n".join(lines), InlineKeyboardMarkup(btns))
 
 
@@ -195,7 +212,8 @@ HELP = """<b>Футбольный бот-аналитик</b> ⚽
 ☀️ /morning — каждое утро матчи дня и пороги «Value от» по выбранным лигам.
 🔔 Бот сам присылает: 🔥 резкое движение линии, 🆓 «обратите внимание», 🏁 итоги ваших ставок (/alerts).
 💵 Под ✅-ставкой — «Я поставил»: бот посчитает вашу реальную прибыль в гривнах (в 📒 Дневнике).
-🗑 Ошиблись с коэффициентом? /mybets — список ваших ставок, ошибочную можно удалить. Или просто пришлите правильный коэффициент на тот же исход — бот исправит запись.
+🗑 Ошиблись с коэффициентом? /mybets — список ваших ставок, ошибочную можно удалить (↩️ — даже уже сыгравшую). Или просто пришлите правильный коэффициент на тот же исход — бот исправит запись.
+👀 Слежка не записывает ставку сама: проверьте коэффициент в конторе и нажмите «✅ … ещё есть — записать».
 Под прогнозом есть кнопки 🔻 — ослабить хозяев или гостей на 10% за нажатие, если у команды травмы или нет основных игроков (составы смотрите на любом сайте).
 
 <i>Прогнозы — это вероятности, а не гарантия. Букмекер всегда в плюсе на дистанции,
@@ -603,8 +621,11 @@ async def job_watch(context: ContextTypes.DEFAULT_TYPE):
         return
     for chat_id, text, bets in found:
         try:
+            kb = InlineKeyboardMarkup([[InlineKeyboardButton(f"✅ {label} ещё есть — записать",
+                                                             callback_data=f"wrec|{wid}")] for wid, label in bets[:5]]) \
+                if bets else None
             await context.bot.send_message(chat_id, await asyncio.to_thread(journal.with_uah, text, chat_id),
-                                           parse_mode=ParseMode.HTML, reply_markup=kb_bets(bets))
+                                           parse_mode=ParseMode.HTML, reply_markup=kb)
         except Exception as exc:  # noqa: BLE001
             log.warning("Не отправил слежку в %s: %s", chat_id, exc)
 
@@ -825,6 +846,31 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.edit_message_text(text, parse_mode=ParseMode.HTML)
         except Exception:  # noqa: BLE001
             await send(update, text)
+    elif kind == "vd" and len(parts) == 2 and parts[1].isdigit():
+        r = await asyncio.to_thread(journal.get_signal, int(parts[1]))
+        if not r or r["source"] != "my" or r["status"] not in ("won", "lost"):
+            await send(update, "Эту ставку нельзя аннулировать.")
+        else:
+            await send(update, f"↩️ Аннулировать ставку <b>{escape(_bet_label(r))}</b> "
+                               f"({'выиграла' if r['status'] == 'won' else 'проиграла'})?\n"
+                               "Она пропадёт из статистики, банк вернётся к сумме до неё.",
+                       InlineKeyboardMarkup([[InlineKeyboardButton("Да, аннулировать", callback_data=f"vdx|{r['id']}"),
+                                              InlineKeyboardButton("Нет", callback_data="delno")]]))
+    elif kind == "vdx" and len(parts) == 2 and parts[1].isdigit():
+        r = await asyncio.to_thread(journal.void_signal, int(parts[1]), update.effective_chat.id)
+        if r:
+            text = f"↩️ Аннулировал: <b>{escape(_bet_label(r))}</b>."
+            if "bank_after" in r:
+                text += f"\n💰 Банк: {r['bank_before']:,.0f} → {r['bank_after']:,.0f} грн".replace(",", " ")
+        else:
+            text = "Эту ставку нельзя аннулировать: её нет или она уже аннулирована."
+        try:
+            await q.edit_message_text(text, parse_mode=ParseMode.HTML)
+        except Exception:  # noqa: BLE001
+            await send(update, text)
+    elif kind == "wrec" and len(parts) == 2 and parts[1].isdigit():
+        await run_job(update, myodds.confirm_watch, int(parts[1]), update.effective_chat.id,
+                      keyboard=lambda r: kb_bets(r[1]))
     elif kind == "delno":
         try:
             await q.edit_message_text("Хорошо, ставку оставил.")

@@ -264,16 +264,17 @@ def check_watches() -> list[tuple[int, str, list[tuple[int, str]]]]:
                 continue
             with closing(journal._db()) as c, c:
                 c.execute("UPDATE watches SET status='done' WHERE id=?", (w["id"],))
-            note, sid = _record(league, kickoff, home, away, w["pick"], w["odds"], p, ev, w["book"], w["chat_id"])
-            if sid:
-                bets.setdefault(w["chat_id"], []).append((sid, f"{w['pick']} {w['odds']:.2f}"))
+            # в дневник НЕ пишем: коэффициент мог давно смениться — сначала пусть человек проверит в конторе
+            bets.setdefault(w["chat_id"], []).append((w["id"], f"{w['pick']} {w['odds']:.2f}"))
             book = escape(w["book"]) if w["book"] else "вашего букмекера"
             found.setdefault(w["chat_id"], []).append(
                 f"✅ <b>{escape(home)} — {escape(away)}</b> ({w['kickoff'][8:10]}.{w['kickoff'][5:7]} "
                 f"{w['kickoff'][11:]})\n{w['pick']} @ {w['odds']:.2f} — <b>теперь value!</b> Честный {1 / p:.2f}, "
                 f"перевес +{ev * 100:.1f}%, ставка ~{value.stake(p, w['odds']) * 100:.1f}% банка.\n"
-                f"Проверьте, что у {book} всё ещё {w['odds']:.2f} или больше. <i>{note}</i>\n"
-                f"Если коэффициент уже ниже — нажмите «🗑 Удалить» под этим сообщением, чтобы не портить дневник.")
+                f"Это ваш коэффициент от {w['created'][8:10]}.{w['created'][5:7]} — проверьте, что у {book} "
+                f"всё ещё {w['odds']:.2f} или больше.\n"
+                "Если да — нажмите кнопку «✅ … ещё есть — записать». Если нет — ничего не делайте, "
+                "в дневник ничего не попало.")
     return [(chat, "👀 <b>Слежка за коэффициентом</b>\n\n" + "\n\n".join(msgs)
              + "\n\n<i>Коэффициенты меняются быстро — смотрите в конторе перед ставкой.</i>", bets.get(chat, []))
             for chat, msgs in found.items()]
@@ -347,6 +348,33 @@ def check(league: str, home: str, away: str, adj: tuple[int, int], text: str,
         lines.append("\n💵 Если поставите по-настоящему — нажмите кнопку ниже, бот будет считать вашу прибыль в гривнах.")
     lines.append("<i>Можно прислать ещё коэффициенты на этот матч или нажать кнопку меню.</i>")
     return "\n".join(x for x in lines if x), bets
+
+
+def confirm_watch(watch_id: int, chat_id: int) -> tuple[str, list[tuple[int, str]]]:
+    """Человек проверил в конторе: коэффициент из слежки ещё есть — записываем, если всё ещё value."""
+    import journal
+    with closing(journal._db()) as c:
+        w = c.execute("SELECT * FROM watches WHERE id=? AND chat_id=?", (watch_id, chat_id)).fetchone()
+    if not w:
+        return "Эта слежка уже не найдена.", []
+    adj = tuple(int(x) for x in w["adj"].split("/"))
+    fair, kickoff = _fair(w["league"], w["home"], w["away"], adj, ttl=2)
+    head = f"<b>{escape(w['home'])} — {escape(w['away'])}</b>: {w['pick']} @ {w['odds']:.2f}"
+    if kickoff is None or kickoff <= _now():
+        return f"{head} — матч уже начался, записывать поздно.", []
+    if w["pick"] not in fair:
+        return f"{head} — сейчас нет линии для сравнения, не записал.", []
+    p, src = fair[w["pick"]]
+    edge_min = config.PIN_EDGE if src.startswith("линия ") else config.VALUE_EDGE
+    ev = p * w["odds"] - 1
+    if ev < edge_min:
+        return (f"{head} — уже не value: честный сейчас {1 / p:.2f} ({ev * 100:+.1f}%). Не записал.", [])
+    if ev > config.MAX_EDGE:
+        return f"{head} — перевес +{ev * 100:.0f}% слишком большой, похоже на ошибку. Не записал.", []
+    note, sid = _record(w["league"], kickoff, w["home"], w["away"], w["pick"], w["odds"], p, ev, w["book"], chat_id)
+    text = (f"✅ {head} — честный {1 / p:.2f}, перевес +{ev * 100:.1f}%, "
+            f"ставка ~{value.stake(p, w['odds']) * 100:.1f}% банка. <i>{note}</i>")
+    return text, ([(sid, f"{w['pick']} {w['odds']:.2f}")] if sid else [])
 
 
 # ---------- ⏰ напоминание перед матчем ----------

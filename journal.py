@@ -242,6 +242,33 @@ def delete_signal(signal_id: int, chat_id: int) -> dict | None:
     return dict(r) if r else None
 
 
+def my_recent_settled(chat_id: int, days: int = 10) -> list[dict]:
+    """Сыгравшие ✍️-ставки за последние дни (их можно аннулировать, если записаны по ошибке)."""
+    since = (_now() - pd.Timedelta(days=days)).strftime("%Y-%m-%d")
+    with closing(_db()) as c:
+        rows = c.execute("SELECT * FROM signals WHERE source='my' AND status IN ('won','lost') AND kickoff >= ? "
+                         "AND (chat_id=? OR chat_id IS NULL) ORDER BY kickoff DESC, id DESC", (since, chat_id)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def void_signal(signal_id: int, chat_id: int) -> dict | None:
+    """Аннулировать сыгравшую ✍️-ставку: в статистике её не будет, банк откатывается назад."""
+    with closing(_db()) as c, c:
+        s = c.execute("SELECT * FROM signals WHERE id=? AND source='my' AND status IN ('won','lost') AND "
+                      "(chat_id=? OR chat_id IS NULL)", (signal_id, chat_id)).fetchone()
+        if not s:
+            return None
+        row = dict(s)
+        stake = s["real_stake"] or s["v_stake"]
+        b = c.execute("SELECT amount, started FROM bank WHERE chat_id=?", (chat_id,)).fetchone() if stake else None
+        if b and s["created"] >= (b["started"] or ""):
+            delta = stake * (s["odds"] - 1) if s["status"] == "won" else -stake
+            c.execute("UPDATE bank SET amount=? WHERE chat_id=?", (b["amount"] - delta, chat_id))
+            row.update(bank_before=b["amount"], bank_after=b["amount"] - delta)
+        c.execute("UPDATE signals SET status='void', profit=0 WHERE id=?", (signal_id,))
+    return row
+
+
 def set_real_stake(signal_id: int, amount: float | None) -> dict | None:
     with closing(_db()) as c, c:
         c.execute("UPDATE signals SET real_stake=? WHERE id=?", (amount, signal_id))
